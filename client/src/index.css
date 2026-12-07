@@ -4,38 +4,80 @@
 
 @layer base {
   body {
-    @apply text-white min-h-screen overflow-hidden;
-    background-color: #0B0A0F; /* Ash */
-    /* 종말 분위기: 모서리에서 스며드는 불·번개·해일 글로우 */
-    background-image:
-      radial-gradient(60% 55% at 12% -5%, rgba(255,74,38,0.10) 0%, transparent 60%),
-      radial-gradient(55% 50% at 105% 15%, rgba(178,75,255,0.12) 0%, transparent 60%),
-      radial-gradient(60% 55% at 50% 115%, rgba(35,211,192,0.08) 0%, transparent 60%);
-    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    @apply text-white bg-ash overflow-hidden;
+    font-family: system-ui, 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
     -webkit-tap-highlight-color: transparent;
   }
-  h1, h2 { letter-spacing: -0.02em; }
+  button { touch-action: manipulation; }
+  :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 }
 
 @layer components {
-  .btn {
-    @apply px-4 py-2 rounded-xl font-bold transition-all duration-150 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed;
+  .app {
+    @apply flex flex-col w-full overflow-hidden;
+    height: 100vh;
+    height: 100dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
-  .btn-primary {
-    @apply btn text-white;
-    background-image: linear-gradient(135deg, #FF4A26 0%, #B24BFF 100%);
-    box-shadow: 0 0 22px -6px rgba(255,74,38,0.7);
+  /* 홈, 대기실, 결과. 넘치면 화면 안에서 넘긴다. 가운데 맞춤은 위가 잘리지 않게 여백으로 */
+  .screen { @apply flex flex-col items-center h-full overflow-y-auto px-6 py-6 gap-6; }
+  .screen::before, .screen::after { content: ''; margin: auto; }
+  .screen-top::before, .screen-top::after { display: none; }
+
+  .btn { @apply min-h-[48px] px-4 rounded-lg font-bold disabled:cursor-not-allowed; }
+  .btn-primary { @apply btn bg-ember text-ash disabled:bg-transparent disabled:text-soft disabled:border disabled:border-dashed disabled:border-line; }
+  .btn-danger { @apply btn border-2 border-ember text-ember; }
+  .btn-ghost { @apply btn border border-line bg-bg-card text-white disabled:bg-transparent disabled:text-soft disabled:border-dashed; }
+  .tool { @apply min-h-[44px] min-w-[44px] px-3 text-sm font-semibold text-soft hover:text-white; }
+  .input { @apply block w-full min-h-[48px] px-3 rounded-lg bg-bg-card border border-line text-white text-base placeholder:text-soft; }
+
+  .sheet {
+    @apply m-auto w-[calc(100%-2rem)] overflow-y-auto rounded-lg border border-line bg-bg-panel text-white p-0;
+    max-height: calc(100vh - 2rem);
+    max-height: calc(100dvh - 2rem);
   }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
-  .btn-danger {
-    @apply btn text-white;
-    background-image: linear-gradient(135deg, #FF4A26 0%, #922b21 100%);
+  .sheet::backdrop { background: rgb(0 0 0 / 0.75); }
+
+  /* 게임판. 한 화면에 다 들어오고, 손패가 많으면 손패 칸만 넘긴다 */
+  .board {
+    @apply grid h-full px-2 pb-2 gap-2 select-none;
+    grid-template: 'tools' auto 'others' auto 'pile' minmax(164px, 1fr) 'me' minmax(0, auto) / minmax(0, 1fr);
   }
-  .btn-ghost {
-    @apply btn border border-white/15 bg-white/5 hover:bg-white/10 hover:border-white/25;
+  .board-tools { grid-area: tools; @apply flex items-center; }
+  .board-others {
+    grid-area: others;
+    @apply grid gap-1.5 w-full max-w-4xl mx-auto;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
   }
-  .input {
-    @apply w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/15
-           focus:outline-none focus:border-ember/70 placeholder:text-white/30 transition-colors;
+  .board-pile { grid-area: pile; @apply self-center; }
+  .board-me { grid-area: me; @apply grid gap-1 min-h-0; grid-template-rows: auto auto auto auto minmax(0, 1fr); }
+  .hand { @apply flex flex-wrap justify-center content-start gap-1.5 px-1 pt-2 pb-1 overflow-y-auto overscroll-contain; scrollbar-width: thin; }
+
+  /* 카드. 빛과 그림자 없이 색 한 면과 무늬. 고른 카드는 자리를 옮기지 않고 테두리로 */
+  .card-face { @apply relative flex items-center justify-center flex-shrink-0 rounded-lg overflow-hidden; }
+  .card-back { @apply bg-bg-card; box-shadow: inset 0 0 0 1px #6F6A7E; }
+  .card-wild { @apply bg-bg-card; border: 4px solid; border-color: #FF4A26 #B24BFF #CBF24B #23D3C0; }
+  /* 지금 못 내는 카드: 색 면을 끄고 글자만 그 색으로 */
+  .card-dim { @apply bg-bg-panel; box-shadow: inset 0 0 0 1px currentColor; }
+  .card-dim.card-wild { opacity: 0.6; box-shadow: none; }
+  .card-sel { outline: 3px solid #fff; outline-offset: -1px; }
+
+  /* 눕힌 휴대폰: 더미는 왼쪽, 손패는 오른쪽 */
+  @media (max-height: 520px) and (orientation: landscape) {
+    .board {
+      @apply gap-1;
+      grid-template: 'tools tools' auto 'others others' auto 'pile me' minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr);
+    }
+    .board-others { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
+    .chat { left: max(0.5rem, env(safe-area-inset-left)); right: auto; max-width: 40vw; }
   }
+  /* 아주 낮은 세로 화면(나눈 화면, 크게 확대): 더미를 줄이고 손패에 자리를 준다 */
+  @media (max-height: 520px) and (orientation: portrait) {
+    .board { @apply gap-1; grid-template-rows: auto auto minmax(84px, 1fr) minmax(0, auto); }
+    .board-pile { zoom: 0.5; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation: none !important; transition: none !important; }
 }

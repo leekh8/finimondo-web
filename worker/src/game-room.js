@@ -83,6 +83,7 @@ export class GameRoom extends DurableObject {
       case ACTION.CREATE_ROOM:  return this.onCreate(ws, payload);
       case ACTION.JOIN_ROOM:    return this.onJoin(ws, payload);
       case ACTION.START_GAME:   return this.onStart(ws);
+      case ACTION.LEAVE_ROOM:   return this.onLeave(ws);
       case ACTION.RECONNECT:    return this.onReconnect(ws, payload);
       case ACTION.CHAT:         return this.onChat(ws, payload);
       case ACTION.PLAY_CARD:    return this.onMove(ws, g => g.playCard(this.pid(ws), payload.cardId, payload.chosenColor));
@@ -161,6 +162,23 @@ export class GameRoom extends DurableObject {
     });
     this.broadcast(EVENT.ROOM_UPDATED, { players: this.lobby() }, ws);
     this.system(`${playerName}님이 입장했습니다.`);
+    await this.save();
+  }
+
+  async onLeave(ws) {
+    const playerId = this.pid(ws);
+    const player   = this.room?.playerById(playerId);
+    if (!player) return;
+    this.bind(ws, null);
+    if (!this.room.leave(playerId)) {
+      // 사람이 다 나갔다. 봇끼리 계속 두지 않게 멈춘다
+      this.room.game = null;
+      await this.reschedule();
+      return;
+    }
+    this.broadcast(EVENT.ROOM_UPDATED, { players: this.lobby(), hostId: this.room.hostId }, ws);
+    this.system(`${player.name}님이 나갔습니다.`);
+    if (this.room.game && pendingActorId(this.room.game) === playerId) await this.schedule();
     await this.save();
   }
 

@@ -84,3 +84,52 @@ describe('플레이어 이름 검증', () => {
     expect(ws.eventsOf(EVENT.ROOM_CREATED).length).toBe(0);
   });
 });
+
+describe('나가기', () => {
+  function twoPlayers() {
+    const rooms = new RoomManager(), clients = new Map(), host = mkWs(), guest = mkWs();
+    send(host, rooms, clients, ACTION.CREATE_ROOM, { playerName: '가', maxPlayers: 2 });
+    const { roomId } = host.eventsOf(EVENT.ROOM_CREATED)[0].data;
+    send(guest, rooms, clients, ACTION.JOIN_ROOM, { playerName: '나', roomId });
+    return { rooms, clients, host, guest, roomId, room: rooms.get(roomId) };
+  }
+
+  it('대기실에서 나가면 자리가 비고, 방장이 나가면 다음 사람이 방장이다', () => {
+    const { rooms, clients, host, guest, roomId, room } = twoPlayers();
+    send(host, rooms, clients, ACTION.LEAVE_ROOM);
+    const guestId = guest.eventsOf(EVENT.ROOM_JOINED)[0].data.playerId;
+    expect(guest.eventsOf(EVENT.ROOM_UPDATED).at(-1).data).toMatchObject({ hostId: guestId, players: [{ id: guestId }] });
+    send(host, rooms, clients, ACTION.JOIN_ROOM, { playerName: '가', roomId });
+    expect(room.players.map(p => p.name)).toEqual(['나', '가']);
+  });
+
+  it('게임 중에 나가면 봇이 이어 두고, 사람이 다 나가면 방이 없어진다', () => {
+    const { rooms, clients, host, guest, roomId, room } = twoPlayers();
+    send(host, rooms, clients, ACTION.START_GAME);
+    const id = room.game.currentPlayer.id;
+    const [first, second] = clients.get(host).playerId === id ? [host, guest] : [guest, host];
+    send(first, rooms, clients, ACTION.LEAVE_ROOM);
+    expect(room.game.playerById(id).isBot).toBe(true);
+    expect(room._botTimer).toBeTruthy();
+    send(second, rooms, clients, ACTION.LEAVE_ROOM);
+    expect(rooms.get(roomId)).toBeUndefined();
+    expect(room.game).toBeNull();
+  });
+});
+
+describe('고르지 않고 시간이 다 되면', () => {
+  it.each([['roulette_color', 1], ['color', 0], ['swap', 0]])('%s 대기가 풀리고 차례가 넘어간다', (waitingFor, who) => {
+    const rooms = new RoomManager(), room = rooms.create('a', '가', 3);
+    room.join('b', '나'); room.join('c', '다');
+    room.startGame('a');
+    const g = room.game;
+    g.direction = 1;
+    g.turnIndex = 0;
+    const ids = g.activePlayers.map(p => p.id);
+    g.waitingFor = waitingFor;
+    if (who) g.rouletteTargetId = ids[1];
+    expect(g.autoPass(ids[0]).ok).toBe(true);
+    expect(g.waitingFor).toBeNull();
+    expect(g.currentPlayer.id).toBe(ids[who ? 2 : 1]);
+  });
+});

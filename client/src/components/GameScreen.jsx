@@ -1,25 +1,27 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ACTION, COLOR, CARD_TYPE } from '../../../shared/protocol.js';
+import { ACTION, CARD_TYPE, CONFIG } from '../../../shared/protocol.js';
+import { canPlay, isDrawCard, needsColorChoice } from '../../../server/src/game/rules.js';
 import { useGameStore } from '../store/gameStore.js';
-import { useWebSocket } from '../hooks/useWebSocket.js';
+import { useWebSocket, leaveGame } from '../hooks/useWebSocket.js';
 import { useSound } from '../hooks/useSound.js';
-import Card, { CardBack } from './Card.jsx';
+import Card, { CardBack, cardDescription, cardName } from './Card.jsx';
+import { ELEMENT, Mark } from './Element.jsx';
 import TurnTimer from './TurnTimer.jsx';
 import ColorPicker from './ColorPicker.jsx';
 import SwapPicker from './SwapPicker.jsx';
 import ChatBox from './ChatBox.jsx';
 import RulesModal from './RulesModal.jsx';
 
-// 현재 색 표시 점 — 카드 렌더 팔레트와 동일(RED→Ember 등)
-const COLOR_DOT = {
-  red: 'bg-card-red', green: 'bg-card-green',
-  blue: 'bg-card-blue', yellow: 'bg-card-yellow', wild: 'bg-card-wild',
-};
+const MAX = CONFIG.MAX_HAND_SIZE;
 
 export default function GameScreen() {
+  const game = useGameStore(s => s.game);
+  return game ? <Board game={game} /> : <p className="m-auto text-soft">게임을 불러오는 중</p>;
+}
+
+function Board({ game }) {
   const { emit }        = useWebSocket();
   const { play }        = useSound();
-  const game            = useGameStore(s => s.game);
   const lastAction      = useGameStore(s => s.lastAction);
   const myId            = useGameStore(s => s.myId);
   const soundEnabled    = useGameStore(s => s.soundEnabled);
@@ -27,305 +29,214 @@ export default function GameScreen() {
   const selectedCardId  = useGameStore(s => s.selectedCardId);
   const selectCard      = useGameStore(s => s.selectCard);
   const deselectCard    = useGameStore(s => s.deselectCard);
+  const chatOpen        = useGameStore(s => s.chatOpen);
   const chatUnread      = useGameStore(s => s.chatUnread);
   const openChat        = useGameStore(s => s.openChat);
+  const closeChat       = useGameStore(s => s.closeChat);
 
-  const [showColorPicker,  setShowColorPicker]  = useState(false);
-  const [pendingCardId,    setPendingCardId]     = useState(null);
-  const [playingCardId,    setPlayingCardId]     = useState(null);
-  const [drawAnim,         setDrawAnim]          = useState(false);
-  const [showRules,        setShowRules]         = useState(false);
+  const [pendingCardId, setPendingCardId] = useState(null);   // 색을 고르는 중인 와일드
+  const [drawAnim,      setDrawAnim]      = useState(false);
+  const [showRules,     setShowRules]     = useState(false);
 
-  const prevTurnId = useRef(null);
+  // 보낸 수의 답이 올 때까지 잠근다. 「한 번 더」 카드를 내고 바로 뽑기를 누르면 새 차례까지 넘어갔다
+  const [sent, setSent] = useState(false);
+  const notification = useGameStore(s => s.notification);
+  useEffect(() => setSent(false), [game, notification]);
+
+  const prevTurnId  = useRef(null);
   const prevHandLen = useRef(null);
-
-  if (!game) return (
-    <div className="flex items-center justify-center h-full text-white/40">
-      게임 로딩 중...
-    </div>
-  );
 
   const me       = game.players.find(p => p.id === myId);
   const myHand   = me?.hand ?? [];
+  const others   = game.players.filter(p => p.id !== myId);
   const isMyTurn = game.currentPlayerId === myId;
-  const alive    = game.players.filter(p => !p.eliminated);
-  const others   = alive.filter(p => p.id !== myId);
+  const canAct   = isMyTurn && !game.waitingFor;
+  const current  = game.players.find(p => p.id === game.currentPlayerId);
 
-  // 내 차례 사운드
+  // 서버와 같은 함수로 판정한다 (중첩 중에는 와일드도 못 낼 수 있다)
+  const ok        = card => canPlay(card, game.topCard, game.currentColor, game.pendingDraw);
+  const okCount   = canAct ? myHand.filter(ok).length : 0;
+  const selected  = canAct ? myHand.find(c => c.id === selectedCardId) : null;
+  const canSubmit = !!selected && ok(selected);
+  const drawN     = game.pendingDraw?.count || 1;
+  const drawKills = canAct && myHand.length + drawN > MAX;
+
+  // 내 차례 사운드. 차례가 넘어가면 고르던 것을 치운다
   useEffect(() => {
-    if (isMyTurn && prevTurnId.current !== game.currentPlayerId) {
-      play('myTurn');
-    }
+    if (isMyTurn && prevTurnId.current !== game.currentPlayerId) play('myTurn');
+    if (!isMyTurn) { setPendingCardId(null); deselectCard(); }
     prevTurnId.current = game.currentPlayerId;
   }, [game.currentPlayerId]);
 
-  // 카드 뽑기 사운드 + 애니
+  // 카드 뽑기 사운드 + 애니, 손패 1장 알림
   useEffect(() => {
-    if (!me) return;
-    if (prevHandLen.current !== null && me.hand.length > prevHandLen.current) {
+    if (prevHandLen.current !== null && myHand.length > prevHandLen.current) {
       play('drawCard');
       setDrawAnim(true);
       setTimeout(() => setDrawAnim(false), 400);
     }
-    prevHandLen.current = me.hand.length;
+    if (myHand.length === 1) play('uno');
+    prevHandLen.current = myHand.length;
   }, [myHand.length]);
 
-  // 카드 내기 / 공격 사운드
+  // 남이 낸 카드 사운드
   useEffect(() => {
-    if (!lastAction?.topCard) return;
-    const card = lastAction.topCard;
-    const isAttack = [
-      CARD_TYPE.DRAW_TWO, CARD_TYPE.WILD_DRAW_FOUR,
-      CARD_TYPE.WILD_REVERSE_DRAW_FOUR, CARD_TYPE.WILD_DRAW_SIX, CARD_TYPE.WILD_DRAW_TEN,
-    ].includes(card.type);
-
-    if (lastAction.actorId === myId) return;
-    if (isAttack) play('attackCard');
+    const card = lastAction?.topCard;
+    if (!card || lastAction.actorId === myId) return;
+    if (isDrawCard(card)) play('attackCard');
     else if (card.type === CARD_TYPE.SKIP || card.type === CARD_TYPE.SKIP_ALL) play('skip');
-    else if (card.type === CARD_TYPE.REVERSE || card.type === CARD_TYPE.WILD_REVERSE_DRAW_FOUR) play('rotate');
+    else if (card.type === CARD_TYPE.REVERSE) play('rotate');
     else play('playCard');
   }, [lastAction]);
 
-  // UNO 경고 (손패 1장)
-  useEffect(() => {
-    if (myHand.length === 1) play('uno');
-  }, [myHand.length]);
-
-  function handleCardClick(card) {
-    if (!isMyTurn || game.waitingFor) return;
-    if (selectedCardId === card.id) {
-      playSelectedCard(card);
-    } else {
-      selectCard(card.id);
-    }
-  }
-
-  function playSelectedCard(card) {
-    const needsColor = card.color === COLOR.WILD && card.type !== CARD_TYPE.WILD_COLOR_ROULETTE;
-    if (needsColor) {
-      setPendingCardId(card.id);
-      setShowColorPicker(true);
-      deselectCard();
-      return;
-    }
-    submitPlayCard(card.id, null);
-  }
-
-  function submitPlayCard(cardId, chosenColor) {
-    play('playCard');
-    setPlayingCardId(cardId);
-    setTimeout(() => setPlayingCardId(null), 400);
-    emit(ACTION.PLAY_CARD, { cardId, chosenColor });
+  function submit(card, chosenColor = null) {
+    if (needsColorChoice(card) && !chosenColor) { setPendingCardId(card.id); return; }
+    if (sent) return;
+    setSent(true);
+    play(chosenColor ? 'colorChosen' : 'playCard');
+    emit(ACTION.PLAY_CARD, { cardId: card.id, chosenColor });
+    setPendingCardId(null);
     deselectCard();
   }
 
-  function onColorChosen(color) {
-    submitPlayCard(pendingCardId, color);
-    play('colorChosen');
-    setShowColorPicker(false);
-    setPendingCardId(null);
+  function tapCard(card) {
+    if (!canAct) return;
+    if (selectedCardId === card.id && ok(card)) submit(card);
+    else selectCard(card.id);
   }
 
-  function handleDraw() {
-    if (!isMyTurn || game.waitingFor) return;
+  function draw() {
+    if (!canAct || sent) return;
+    setSent(true);
+    deselectCard();
     emit(ACTION.DRAW_CARD, {});
   }
 
-  const dangerLevel = me ? (me.handCount >= 20 ? 'critical' : me.handCount >= 15 ? 'warn' : 'ok') : 'ok';
-  return (
-    <div className="flex flex-col h-full select-none overflow-hidden">
+  const status =
+    me?.eliminated                ? `탈락했습니다. ${current?.name ?? ''} 차례`
+    : !isMyTurn                   ? `${current?.name ?? ''} 차례`
+    : game.waitingFor             ? '선택을 기다리는 중'
+    : game.pendingDraw && okCount ? `내 차례. 받아넘길 카드 ${okCount}장`
+    : game.pendingDraw            ? '내 차례. 받아넘길 카드가 없습니다'
+    : okCount                     ? `내 차례. 낼 수 있는 카드 ${okCount}장`
+    :                               '내 차례. 낼 카드가 없습니다';
 
-      {/*  상단: 상대방 패 */}
-      <div className="flex justify-around items-start px-2 pt-2 gap-1 flex-wrap">
+  // 고른 카드 설명, 아니면 손패 경고
+  const note =
+    selected              ? [cardName(selected), canSubmit ? cardDescription(selected) : '지금은 낼 수 없습니다'].filter(Boolean).join('. ')
+    : drawKills           ? '뽑으면 탈락합니다'
+    : me?.eliminated      ? ''
+    : myHand.length === 1 ? 'ULTIMA! 한 장 남았습니다'
+    : myHand.length >= 15 ? `손패 ${myHand.length}장. ${MAX + 1 - myHand.length}장 더 받으면 탈락합니다`
+    : '';
+
+  const pendingCard = canAct ? myHand.find(c => c.id === pendingCardId) : null;
+  const mustSwap    = isMyTurn && game.waitingFor === 'swap';
+  const mustColor   = isMyTurn && game.waitingFor === 'color';
+  const roulette    = game.waitingFor === 'roulette_color' && game.rouletteTargetId === myId;
+  const color       = ELEMENT[game.currentColor];
+  const chooseColor = c => { play('colorChosen'); emit(ACTION.CHOOSE_COLOR, { color: c }); };
+
+  return (
+    <div className="board">
+      <div className="board-tools">
+        <button onClick={() => { if (window.confirm('게임에서 나갈까요?')) leaveGame(); }} className="tool mr-auto">나가기</button>
+        <button onClick={chatOpen ? closeChat : openChat} aria-expanded={chatOpen} className="tool">
+          채팅{chatUnread > 0 && <b className="ml-1 text-sulfur">{chatUnread}</b>}
+        </button>
+        <button onClick={() => setShowRules(true)} className="tool">규칙</button>
+        <button onClick={toggleSound} className="tool">{soundEnabled ? '소리 끄기' : '소리 켜기'}</button>
+      </div>
+
+      {/* 상대. 막대는 탈락선(25장)까지 찬 정도 */}
+      <ul className="board-others" style={{ '--cols': others.length > 4 ? Math.ceil(others.length / 2) : others.length, '--n': others.length }}>
         {others.map(p => {
-          const isCurrent = p.id === game.currentPlayerId;
+          const turn = p.id === game.currentPlayerId;
           return (
-            <div key={p.id}
-              className={[
-                'flex flex-col items-center gap-1 px-2 py-1 rounded-xl transition-all',
-                isCurrent ? 'bg-yellow-400/20 ring-1 ring-yellow-400' : '',
-                p.eliminated ? 'opacity-40' : '',
-              ].join(' ')}
-            >
-              <div className={['w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold',
-                p.eliminated ? 'bg-white/10' : isCurrent ? 'bg-yellow-500' : 'bg-purple-600'].join(' ')}>
-                {p.eliminated ? '💀' : p.name[0]}
-              </div>
-              <span className={['text-xs max-w-[56px] truncate', p.eliminated ? 'line-through text-white/30' : 'text-white/80'].join(' ')}>
-                {p.name}
+            <li key={p.id} aria-current={turn || undefined}
+              className={`min-w-0 px-2 py-1.5 rounded-md text-sm font-bold ${p.eliminated ? 'text-soft' : turn ? 'bg-sulfur text-ash' : 'bg-bg-card'}`}>
+              <span className="flex justify-between gap-1">
+                <span className={`truncate ${p.eliminated ? 'line-through' : ''}`}>{p.name}</span>
+                <span className="whitespace-nowrap tabular-nums">{p.eliminated ? '탈락' : `${p.handCount}장`}</span>
               </span>
-              {/* 상대 손패 — 가로 오버랩 팬(인원 무관 컴팩트, 다인 확장) */}
-              <div className="flex justify-center items-center h-[58px]">
-                {Array.from({ length: Math.min(p.handCount, 5) }).map((_, i) => (
-                  <div key={i} style={{ marginLeft: i === 0 ? 0 : -24 }}>
-                    <CardBack size="sm" />
-                  </div>
-                ))}
-                {p.handCount > 5 && (
-                  <span className="text-white/50 text-[11px] font-bold ml-1 self-center">+{p.handCount - 5}</span>
-                )}
-              </div>
-              <span className={['text-xs font-bold',
-                p.handCount >= 20 ? 'text-ember animate-pulse' : p.handCount <= 1 ? 'text-sulfur' : 'text-white/50'].join(' ')}>
-                {p.handCount}장
-                {p.handCount === 1 && ' ULTIMA!'}
+              <span className={`block h-1 mt-1 ${turn ? 'bg-black/20' : 'bg-white/15'}`} aria-hidden="true">
+                <span className={`block h-full ${turn ? 'bg-ash' : p.handCount >= 20 ? 'bg-ember' : p.handCount >= 15 ? 'bg-sulfur' : 'bg-white/60'}`}
+                  style={{ width: p.eliminated ? 0 : `${Math.min(100, (p.handCount / MAX) * 100)}%` }} />
               </span>
-            </div>
+            </li>
           );
         })}
-      </div>
+      </ul>
 
-      {/* 중앙: 덱 + 버린 카드 */}
-      <div className="flex-1 flex items-center justify-center gap-6 relative">
-        <div className={['absolute top-1 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full border-2 border-white/30 shadow-md',
-          COLOR_DOT[game.currentColor] ?? 'bg-white/20'].join(' ')} />
-
-        <div className="absolute top-1 right-3 text-white/40 text-xs">
-          {game.direction === 1 ? '→ 순방향' : '← 역방향'}
-        </div>
-
-        <button
-          onClick={handleDraw}
-          disabled={!isMyTurn || !!game.waitingFor}
-          className={[
-            'relative transition-transform duration-150 active:scale-95 disabled:opacity-40',
-            isMyTurn && !game.waitingFor ? 'hover:scale-105 cursor-pointer' : 'cursor-default',
-          ].join(' ')}
-        >
-          <CardBack size="lg" />
-          {game.pendingDraw && (
-            <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-red-600 text-white text-xs font-bold px-2 py-0.5 rounded-full animate-bounce-in whitespace-nowrap">
-              +{game.pendingDraw.count}장!
-            </div>
-          )}
-        </button>
-
-        <div className="relative">
+      <div className="board-pile">
+        <div className="flex items-center justify-center gap-4">
+          <button onClick={draw} disabled={!canAct} aria-label={`더미에서 ${drawN}장 뽑고 넘기기`} className="relative rounded-lg">
+            <CardBack size="lg" />
+            {game.pendingDraw && (
+              <span className="absolute -top-2 left-1/2 -translate-x-1/2 bg-ember text-ash text-sm font-black px-2 rounded whitespace-nowrap">
+                +{game.pendingDraw.count}장
+              </span>
+            )}
+          </button>
           {game.topCard && (
-            <Card
-              card={game.topCard}
-              size="lg"
-              animPlay={!!lastAction?.topCard}
-            />
+            <span role="img" aria-label={`맨 위 카드 ${cardName(game.topCard)}`}>
+              <Card key={game.topCard.id} card={game.topCard} size="lg" anim="animate-card-play" />
+            </span>
           )}
         </div>
+        <p className="flex items-center justify-center flex-wrap gap-x-4 mt-2 text-sm">
+          {color && (
+            <span className="inline-flex items-center gap-1.5 font-bold" style={{ color: color.color }}>
+              <Mark color={game.currentColor} size={16} /> 지금 색 {color.name}
+            </span>
+          )}
+          <span className="text-soft">{game.direction === 1 ? '순방향' : '역방향'}</span>
+        </p>
       </div>
 
-      {isMyTurn && !game.waitingFor && (
-        <TurnTimer startedAt={game.turnStartedAt} limit={25} onWarn={() => play('timerWarn')} />
-      )}
-
-      <div className="px-3 py-1 text-center text-xs min-h-[18px]">
-        {isMyTurn && !game.waitingFor && (
-          <span className="text-sulfur font-bold animate-fade-in">
-            내 차례 — 카드를 탭해 선택하고, 다시 탭하면 냅니다
-          </span>
-        )}
-        {isMyTurn && game.waitingFor === 'swap' && (
-          <span className="text-ember font-bold">교환할 플레이어를 선택하세요</span>
-        )}
-        {isMyTurn && game.waitingFor === 'color' && (
-          <span className="text-plasma font-bold">색을 선택하세요</span>
-        )}
-        {!isMyTurn && (
-          <span className="text-white/40">
-            {game.players.find(p => p.id === game.currentPlayerId)?.name ?? ''}의 차례...
-          </span>
-        )}
-      </div>
-
-      {/* 상시 조작 힌트 */}
-      <div className="px-3 pb-0.5 text-center text-[10px] text-white/30 leading-tight">
-        카드 탭→선택 · 다시 탭→내기 · 덱 탭→뽑기 · 와일드→색 선택
-      </div>
-
-      <div>
-        {dangerLevel !== 'ok' && me && (
-          <div className={['text-center text-xs font-bold py-0.5 animate-pulse',
-            dangerLevel === 'critical' ? 'text-ember' : 'text-sulfur'].join(' ')}>
-          {dangerLevel === 'critical'
-            ? `⚠️ ${me.handCount}장 — ${25 - me.handCount}장 더 받으면 탈락!`
-            : `${me.handCount}장 — 주의 필요!`}
-          </div>
-        )}
-        {myHand.length === 1 && (
-          <div className="text-center text-sulfur font-black text-sm animate-bounce tracking-widest">
-            ULTIMA!
-          </div>
-        )}
-        <div className="flex overflow-x-auto gap-1.5 px-2 pb-4 pt-1" style={{ scrollbarWidth: 'none' }}>
+      <div className="board-me">
+        <p role="status" className={`text-center font-bold ${isMyTurn ? 'text-white' : 'text-soft'}`}>{status}</p>
+        <div className="h-5">{canAct && <TurnTimer startedAt={game.turnStartedAt} onWarn={() => play('timerWarn')} />}</div>
+        <p aria-live="polite" className={`text-center text-sm min-h-[20px] ${selected ? 'text-white' : 'text-sulfur font-bold'}`}>{note}</p>
+        <div className="flex gap-2 w-full max-w-md mx-auto">
+          <button className="btn-primary flex-1" disabled={!canSubmit || sent} onClick={() => submit(selected)}>내기</button>
+          <button className={`flex-1 ${drawKills ? 'btn-danger' : 'btn-ghost'}`} disabled={!canAct || sent} onClick={draw}>
+            {drawKills ? `${drawN}장 뽑으면 탈락` : `${drawN}장 뽑고 넘기기`}
+          </button>
+        </div>
+        <div className="hand" role="group" aria-label={`내 손패 ${myHand.length}장`}>
           {myHand.map((card, idx) => {
-            const isSelected = selectedCardId === card.id;
-            const isPlaying  = playingCardId  === card.id;
-            const isNew      = drawAnim && idx === myHand.length - 1;
+            const playable = canAct && ok(card);
+            const isSel = selected?.id === card.id;
             return (
-              <div
-                key={card.id}
-                className={['flex-shrink-0 transition-transform duration-150',
-                  isSelected ? '-translate-y-4' : '',
-                ].join(' ')}
-                onClick={() => handleCardClick(card)}
-              >
-                <Card
-                  card={card}
-                  size="md"
-                  interactive={isMyTurn && !game.waitingFor}
-                  lifted={isSelected}
-                  animPlay={isPlaying}
-                  animDraw={isNew}
-                />
-              </div>
+              <button key={card.id} type="button" onClick={() => tapCard(card)} aria-pressed={isSel} aria-disabled={!canAct}
+                aria-label={[cardName(card), cardDescription(card), canAct && (playable ? '낼 수 있음' : '낼 수 없음')].filter(Boolean).join(', ')}
+                className="rounded-lg">
+                <Card card={card} dim={canAct && !playable} selected={isSel}
+                  anim={drawAnim && idx === myHand.length - 1 ? 'animate-card-draw' : ''} />
+              </button>
             );
           })}
-          {myHand.length === 0 && (
-            <div className="flex-1 flex items-center justify-center text-white/30 text-sm py-6">
-              손패 없음
-            </div>
-          )}
         </div>
       </div>
 
-      <div className="absolute top-2 right-2 flex gap-2 z-10">
-        <button onClick={() => setShowRules(true)}
-          className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-sm transition-all"
-          title="규칙 · 카드 설명">
-          ❓
-        </button>
-        <button onClick={toggleSound}
-          className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-sm transition-all"
-          title={soundEnabled ? '소리 끌기' : '소리 켜기'}>
-          {soundEnabled ? '🔊' : '🔇'}
-        </button>
-      </div>
-
-      {showColorPicker && (
-        <ColorPicker onChoose={onColorChosen} onCancel={() => { setShowColorPicker(false); setPendingCardId(null); }} />
+      {pendingCard && (
+        <ColorPicker onChoose={c => submit(pendingCard, c)} onCancel={() => setPendingCardId(null)}>
+          <div className="mt-3"><TurnTimer startedAt={game.turnStartedAt} /></div>
+        </ColorPicker>
       )}
-
-      {isMyTurn && game.waitingFor === 'swap' && (
-        <SwapPicker
-          players={game.players.filter(p => p.id !== myId && !p.eliminated)}
-          onChoose={id => { play('swap'); emit(ACTION.CHOOSE_SWAP, { targetId: id }); }}
-        />
+      {mustSwap && (
+        <SwapPicker players={others.filter(p => !p.eliminated)}
+          onChoose={id => { play('swap'); emit(ACTION.CHOOSE_SWAP, { targetId: id }); }} />
       )}
-
-      {game.waitingFor === 'roulette_color' && game.rouletteTargetId === myId && (
-        <div className="fixed inset-0 bg-black/75 flex items-center justify-center z-50">
-          <div className="bg-bg-panel rounded-2xl p-6 w-full max-w-xs text-center animate-bounce-in">
-            <p className="text-2xl mb-1">🎰</p>
-            <p className="font-bold mb-1">콜러 룰렛!</p>
-            <p className="text-white/60 text-sm mb-4">
-              {game.players.find(p => p.id === game.currentPlayerId)?.name}의 공격.<br/>
-              당신이 색을 선택합니다.
-            </p>
-            <ColorPicker onChoose={color => { play('colorChosen'); emit(ACTION.CHOOSE_COLOR, { color }); }} />
-          </div>
-        </div>
+      {mustColor && <ColorPicker onChoose={chooseColor} />}
+      {roulette && (
+        <ColorPicker title="색 룰렛" note={`${current?.name ?? ''}의 공격. 색을 고르고 이번 차례를 쉽니다`} onChoose={chooseColor} />
       )}
 
       <ChatBox />
-
-      {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+      {/* 꼭 골라야 하는 창이 뜨면 규칙은 비킨다 */}
+      {showRules && !mustSwap && !mustColor && !roulette && <RulesModal onClose={() => setShowRules(false)} />}
     </div>
   );
 }

@@ -14,7 +14,7 @@ export default function App() {
   const notification = useGameStore(s => s.notification);
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-bg-dark flex flex-col">
+    <div className="app">
       {scene === 'home'   && <HomeScreen />}
       {scene === 'lobby'  && <LobbyScreen />}
       {scene === 'game'   && <GameScreen />}

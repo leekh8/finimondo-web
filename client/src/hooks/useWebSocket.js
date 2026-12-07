@@ -64,6 +64,13 @@ function dropSocket() {
   currentRoom = null;
 }
 
+/** 방이나 게임을 떠나 처음 화면으로. 소켓을 먼저 놓아야 뒤늦은 메시지가 게임 화면으로 되돌리지 않는다 */
+export function leaveGame() {
+  if (wsInstance?.readyState === 1) wsInstance.send(JSON.stringify({ action: ACTION.LEAVE_ROOM, payload: {} }));
+  dropSocket();
+  useGameStore.getState().reset();
+}
+
 function receive(raw) {
   try {
     const { event, data } = JSON.parse(raw);
@@ -176,6 +183,8 @@ function dispatch(event, data, store) {
 
     case EVENT.ROOM_UPDATED:
       store.updateLobbyPlayers(data.players);
+      // 방장이 나가면 다음 사람이 방장이 된다
+      if (data.hostId) useGameStore.setState({ isHost: data.hostId === store.myId });
       break;
 
     case EVENT.GAME_STARTED:
@@ -203,7 +212,7 @@ function dispatch(event, data, store) {
       break;
 
     case EVENT.PLAYER_ELIMINATED:
-      store.notify(`💀 ${data.name} 탈락!`, 'warn');
+      store.notify(`${data.name} 탈락`, 'warn');
       break;
 
     case EVENT.ERROR:

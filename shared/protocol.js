@@ -10,6 +10,7 @@ export const ACTION = {
   PASS_TURN:    'PASS_TURN',    // {} (drawn card 후)
   CHOOSE_COLOR: 'CHOOSE_COLOR', // { color }  와일드 후
   CHOOSE_SWAP:  'CHOOSE_SWAP',  // { targetId }  숫자7 후
+  LEAVE_ROOM:   'LEAVE_ROOM',   // {}  대기실이면 자리를 비우고, 게임 중이면 봇이 이어서 둔다
   RECONNECT:    'RECONNECT',    // { roomId, playerId, token }
   CHAT:         'CHAT',         // { message }
   PING:         'PING',
@@ -21,7 +22,7 @@ export const ACTION = {
 export const EVENT = {
   ROOM_CREATED:        'ROOM_CREATED',        // { roomId, playerId, token }
   ROOM_JOINED:         'ROOM_JOINED',         // { roomId, playerId, token, players[] }
-  ROOM_UPDATED:        'ROOM_UPDATED',        // { players[] }
+  ROOM_UPDATED:        'ROOM_UPDATED',        // { players[], hostId }
   GAME_STARTED:        'GAME_STARTED',        // { state: GameSnapshot }
   STATE_SNAPSHOT:      'STATE_SNAPSHOT',      // { state: GameSnapshot }
   TURN_CHANGED:        'TURN_CHANGED',        // { currentPlayerId, timeLimit }

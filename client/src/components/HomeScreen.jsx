@@ -3,6 +3,19 @@ import { ACTION } from '../../../shared/protocol.js';
 import { useGameStore } from '../store/gameStore.js';
 import { useWebSocket, requestRoomCode } from '../hooks/useWebSocket.js';
 import RulesModal from './RulesModal.jsx';
+import { ELEMENT, Mark } from './Element.jsx';
+
+/** 2 ~ 8명. 휴대폰에서 한 명씩 바꾸기 쉽게 단추로 */
+function Stepper({ label, value, onChange }) {
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-2">
+      <span className="flex-1 text-soft text-sm">{label}</span>
+      <button type="button" aria-label="한 명 줄이기" className="btn-ghost w-12" disabled={value <= 2} onClick={() => onChange(value - 1)}>−</button>
+      <output className="w-10 text-center font-black text-lg tabular-nums">{value}명</output>
+      <button type="button" aria-label="한 명 늘리기" className="btn-ghost w-12" disabled={value >= 8} onClick={() => onChange(value + 1)}>+</button>
+    </div>
+  );
+}
 
 // 초대 링크(?room=ABC123)로 진입한 경우 방 코드를 읽어 검증한다.
 // 유효한 6자리(A-Z0-9)만 통과, 아니면 빈 문자열.
@@ -45,7 +58,9 @@ export default function HomeScreen() {
     await connectAndEmit(room, ACTION.CREATE_ROOM, { playerName: n, ...payload });
   }
 
-  async function handleSubmit() {
+  // 폼 제출로 받는다. 한글 조합을 끝내는 Enter 는 제출로 치지 않는다
+  async function handleSubmit(e) {
+    e.preventDefault();
     const n = name.trim();
     if (!n || busy) return;
 
@@ -70,116 +85,59 @@ export default function HomeScreen() {
     }
   }
 
-  function onKey(e) {
-    if (e.key === 'Enter') handleSubmit();
-  }
-
   return (
-    <div className="flex flex-col items-center justify-center h-full gap-6 px-6">
-      {/* 타이틀 */}
-      <div className="text-center select-none">
-        <h1 className="text-6xl font-black tracking-tighter drop-shadow-lg">
-          <span className="bg-gradient-to-br from-ember via-plasma to-abyss bg-clip-text text-transparent">
-            FINIMONDO
-          </span>
-        </h1>
-        <p className="text-white/40 text-sm mt-2 tracking-[0.35em] uppercase">종말의 카드게임</p>
+    <div className="screen">
+      <div className="text-center">
+        <h1 className="text-[clamp(2.6rem,14vw,4.5rem)] leading-none font-black tracking-tighter text-white">FINIMONDO</h1>
+        <p className="flex items-center justify-center gap-3 mt-3 text-soft">
+          {Object.entries(ELEMENT).map(([k, e], i) => (
+            <React.Fragment key={k}>
+              {i === 2 && <span>종말의 카드게임</span>}
+              <span style={{ color: e.color }}><Mark color={k} size={20} /></span>
+            </React.Fragment>
+          ))}
+        </p>
       </div>
 
-      {/* 탭 */}
-      <div className="flex bg-white/10 rounded-xl p-1 w-full max-w-sm">
+      <div className="flex w-full max-w-sm border-b border-line">
         {[['create','방 만들기'],['solo','혼자 하기'],['join','방 참가']].map(([t, label]) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`flex-1 py-2 rounded-lg text-sm font-semibold transition-all
-              ${tab === t ? 'bg-plasma/80 text-white shadow-neon-plasma' : 'text-white/50 hover:text-white'}`}
-          >
+          <button key={t} type="button" aria-pressed={tab === t} onClick={() => setTab(t)}
+            className={`flex-1 min-h-[44px] font-bold border-b-[3px] ${tab === t ? 'border-ember text-white' : 'border-transparent text-soft'}`}>
             {label}
           </button>
         ))}
       </div>
 
-      {/* 폼 */}
-      <div className="w-full max-w-sm flex flex-col gap-3">
-        <input
-          className="input"
-          placeholder="닉네임 (2~12자)"
-          maxLength={12}
-          value={name}
-          onChange={e => setName(e.target.value)}
-          onKeyDown={onKey}
-          autoFocus
-        />
-
-        {tab === 'create' && (
-          <div className="flex items-center gap-3 bg-white/5 rounded-xl px-4 py-3">
-            <label className="text-white/60 text-sm whitespace-nowrap">최대 인원</label>
-            <input
-              type="range" min={2} max={8} value={maxP}
-              onChange={e => setMaxP(Number(e.target.value))}
-              className="flex-1 accent-blue-500"
-            />
-            <span className="text-blue-400 font-black text-lg w-6 text-center">{maxP}</span>
-          </div>
+      <form onSubmit={handleSubmit} className="w-full max-w-sm flex flex-col gap-4">
+        {tab === 'join' && initialRoom && (
+          <p className="text-abyss text-sm">초대 링크로 왔습니다. 닉네임만 넣으면 됩니다</p>
         )}
+        <label className="text-soft text-sm">닉네임
+          <input className="input mt-1" maxLength={12} autoComplete="nickname" value={name} onChange={e => setName(e.target.value)} />
+        </label>
 
+        {tab === 'create' && <Stepper label="최대 인원" value={maxP} onChange={setMaxP} />}
         {tab === 'solo' && (
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center gap-3 bg-white/5 rounded-xl px-4 py-3">
-              <label className="text-white/60 text-sm whitespace-nowrap">AI 포함 인원</label>
-              <input
-                type="range" min={2} max={8} value={soloTotal}
-                onChange={e => setSoloTotal(Number(e.target.value))}
-                className="flex-1 accent-plasma"
-              />
-              <span className="text-plasma font-black text-lg w-6 text-center">{soloTotal}</span>
-            </div>
-            <p className="text-white/40 text-xs text-center">
-              나 1명 + 🤖 AI {soloTotal - 1}명, 인터넷 없이도 가능
-            </p>
-          </div>
-        )}
-
-        {tab === 'join' && (
           <>
-            {initialRoom && (
-              <p className="text-green-400/80 text-xs text-center -mb-1">
-                초대 링크로 입장 — 닉네임만 입력하면 바로 참가돼요
-              </p>
-            )}
-            <input
-              className="input uppercase tracking-[0.4em] text-center text-lg font-bold"
-              placeholder="방 코드 6자리"
-              maxLength={6}
-              value={roomId}
-              onChange={e => setRoomId(e.target.value.toUpperCase())}
-              onKeyDown={onKey}
-            />
+            <Stepper label="나와 봇을 합친 인원" value={soloTotal} onChange={setSoloTotal} />
+            <p className="text-soft text-sm">인터넷 없이도 할 수 있습니다</p>
           </>
         )}
+        {tab === 'join' && (
+          <label className="text-soft text-sm">방 코드 6자리
+            <input className="input mt-1 uppercase tracking-[0.3em] font-bold" maxLength={6} autoComplete="off" autoCapitalize="characters"
+              value={roomId} onChange={e => setRoomId(e.target.value.toUpperCase())} />
+          </label>
+        )}
 
-        <button
-          className="btn-primary w-full py-4 text-lg font-black"
-          onClick={handleSubmit}
-          disabled={busy || !name.trim() || (tab === 'join' && roomId.trim().length < 6)}
-        >
+        <button className="btn-primary text-lg" disabled={busy || !name.trim() || (tab === 'join' && roomId.trim().length < 6)}>
           {busy
             ? (slow ? '서버 깨우는 중… (최대 1분)' : '연결 중…')
-            : tab === 'create' ? '방 만들기 →' : tab === 'solo' ? '🤖 AI와 시작 →' : '참가하기 →'}
+            : tab === 'create' ? '방 만들기' : tab === 'solo' ? '혼자 시작' : '참가하기'}
         </button>
-      </div>
+      </form>
 
-      <button
-        onClick={() => setShowRules(true)}
-        className="text-white/50 hover:text-white text-sm font-semibold transition-colors"
-      >
-        ❓ 규칙 · 카드 설명
-      </button>
-
-      <p className="text-white/20 text-xs">
-        링크 공유만으로 친구와 바로 플레이
-      </p>
+      <button onClick={() => setShowRules(true)} className="tool">규칙과 카드 설명</button>
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
     </div>

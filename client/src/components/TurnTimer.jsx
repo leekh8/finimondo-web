@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { CONFIG } from '../../../shared/protocol.js';
 
-export default function TurnTimer({ startedAt, limit = 25, onWarn }) {
+export default function TurnTimer({ startedAt, limit = CONFIG.TURN_TIME_LIMIT, onWarn }) {
   const [remaining, setRemaining] = useState(limit);
   const warnFiredRef = useRef(false);
 
@@ -8,11 +9,12 @@ export default function TurnTimer({ startedAt, limit = 25, onWarn }) {
     warnFiredRef.current = false;
     const update = () => {
       const elapsed = (Date.now() - startedAt) / 1000;
-      const rem = Math.max(0, limit - elapsed);
+      // 기기 시계가 서버보다 늦으면 25초를 넘는다
+      const rem = Math.min(limit, Math.max(0, limit - elapsed));
       setRemaining(rem);
 
       // 10초 경고 1회 콜백
-      if (rem <= 10 && !warnFiredRef.current) {
+      if (rem <= CONFIG.WARN_TIME && !warnFiredRef.current) {
         warnFiredRef.current = true;
         onWarn?.();
       }
@@ -22,30 +24,18 @@ export default function TurnTimer({ startedAt, limit = 25, onWarn }) {
     return () => clearInterval(id);
   }, [startedAt, limit]);
 
-  const pct      = remaining / limit;
-  const warn     = remaining <= 10;
-  const critical = remaining <= 5;
-
+  const warn = remaining <= CONFIG.WARN_TIME;
   return (
-    <div className="px-4 pb-1">
-      <div className="flex items-center gap-2">
-        <span className={[
-          'text-xs font-black w-6 text-right tabular-nums',
-          critical ? 'text-red-400 animate-pulse' : warn ? 'text-orange-400' : 'text-white/60',
-        ].join(' ')}>
-          {Math.ceil(remaining)}
-        </span>
-        <div className="flex-1 h-2 bg-white/10 rounded-full overflow-hidden">
-          <div
-            className={[
-              'h-full rounded-full',
-              critical ? 'bg-red-500 animate-pulse-red' : warn ? 'bg-orange-400' : 'bg-blue-400',
-            ].join(' ')}
-            style={{ width: `${pct * 100}%`, transition: 'width 0.2s linear, background-color 0.3s' }}
-          />
-        </div>
-        <span className="text-xs text-white/30">s</span>
+    <div className="flex items-center gap-2 w-full max-w-md mx-auto">
+      <span className={`text-sm font-black w-9 text-right tabular-nums ${warn ? 'text-ember' : 'text-soft'}`}>
+        {Math.ceil(remaining)}초
+      </span>
+      <div className="flex-1 h-1.5 bg-white/10 overflow-hidden">
+        <div className={`h-full ${warn ? 'bg-ember' : 'bg-sulfur'}`}
+          style={{ width: `${(remaining / limit) * 100}%`, transition: 'width 0.2s linear' }} />
       </div>
+      {/* 초마다 읽으면 시끄럽다. 경고 때 한 번만 */}
+      <span role="status" className="sr-only">{warn ? `${CONFIG.WARN_TIME}초 남음` : ''}</span>
     </div>
   );
 }

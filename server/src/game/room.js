@@ -78,6 +78,23 @@ export class Room {
     return { ok: true, id };
   }
 
+  /**
+   * 스스로 나간다. 남은 사람이 없으면 false (방을 치워도 된다).
+   * 대기실: 자리를 비우고 방장이면 다음 사람에게 넘긴다. 게임 중: 봇이 이어서 둔다.
+   */
+  leave(playerId) {
+    const left = this.playerById(playerId);
+    if (left) left.gone = true;
+    if (this.status === GAME_STATUS.LOBBY) {
+      this.players = this.players.filter(p => p.id !== playerId);
+      if (this.hostId === playerId && this.players.length) this.hostId = this.players[0].id;
+    } else {
+      const gp = this.game?.playerById(playerId);
+      if (gp) gp.isBot = true;
+    }
+    return this.players.some(p => !p.isBot && !p.gone);
+  }
+
   startGame(requesterId) {
     if (requesterId !== this.hostId)
       return { ok: false, code: ERROR_CODE.NOT_HOST };
@@ -95,7 +112,7 @@ export class Room {
 
   verifyToken(playerId, token) {
     const p = this.playerById(playerId);
-    return p && p.token === token;
+    return p && !p.gone && p.token === token;
   }
 
   /**

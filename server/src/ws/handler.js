@@ -47,6 +47,7 @@ export function handleMessage(ws, rawData, rooms, clients) {
     case ACTION.DRAW_CARD:    return onDrawCard(ws, payload, rooms, clients);
     case ACTION.CHOOSE_COLOR: return onChooseColor(ws, payload, rooms, clients);
     case ACTION.CHOOSE_SWAP:  return onChooseSwap(ws, payload, rooms, clients);
+    case ACTION.LEAVE_ROOM:   return onLeave(ws, rooms, clients);
     case ACTION.RECONNECT:    return onReconnect(ws, payload, rooms, clients);
     case ACTION.CHAT:         return onChat(ws, payload, rooms, clients);
     case ACTION.PING:         return send(ws, EVENT.PONG, {});
@@ -107,6 +108,25 @@ function onJoinRoom(ws, payload, rooms, clients) {
   send(ws, EVENT.ROOM_JOINED, { roomId, playerId, token: result.token, isHost: false, players: room.players.map(lobbyPlayer), maxPlayers: room.maxPlayers });
   broadcastRoom(ws, room, clients, EVENT.ROOM_UPDATED, { players: room.players.map(lobbyPlayer) });
   broadcastRoomAll(room, clients, EVENT.CHAT_MESSAGE, { playerId: 'system', name: '시스템', message: `${playerName}님이 입장했습니다.`, ts: Date.now(), system: true });
+}
+
+function onLeave(ws, rooms, clients) {
+  const ctx = clients.get(ws);
+  clients.delete(ws);
+  const room = ctx && rooms.get(ctx.roomId);
+  const player = room?.playerById(ctx.playerId);
+  if (!player) return;
+  if (!room.leave(ctx.playerId)) {
+    // 사람이 다 나갔다. 봇끼리 계속 두지 않게 방을 치운다
+    clearTimeout(room._turnTimer);
+    clearTimeout(room._botTimer);
+    room.game = null;
+    rooms.rooms.delete(room.id);
+    return;
+  }
+  broadcastRoomAll(room, clients, EVENT.ROOM_UPDATED, { players: room.players.map(lobbyPlayer), hostId: room.hostId });
+  broadcastRoomAll(room, clients, EVENT.CHAT_MESSAGE, { playerId: 'system', name: '시스템', message: `${player.name}님이 나갔습니다.`, ts: Date.now(), system: true });
+  driveBots(room, clients);
 }
 
 function onStartGame(ws, payload, rooms, clients) {

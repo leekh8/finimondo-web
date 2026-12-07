@@ -373,7 +373,13 @@ export class GameState {
   //  자동 패스 (타임아웃)
   // ─────────────────────────────────────────────
   autoPass(playerId) {
+    // 고르지 않고 시간이 다 되면 대신 고른다. 안 그러면 선택 대기가 안 풀려 판이 멈춘다
+    if (this.waitingFor === 'roulette_color' || this.waitingFor === 'color') {
+      const color = !this.currentColor || this.currentColor === COLOR.WILD ? COLOR.RED : this.currentColor;
+      return this.chooseColor(this.waitingFor === 'color' ? this.currentPlayer.id : this.rouletteTargetId, color);
+    }
     if (this.currentPlayer?.id !== playerId) return;
+    if (this.waitingFor === 'swap') return this.chooseSwap(playerId, this.activePlayers[this._nextIndex(1)].id);
     this._log(`⏱ ${this.currentPlayer.name} 타임아웃 자동 처리`);
     // 드로우 중첩이 있으면 강제 뽑기, 없으면 1장 뽑고 패스
     return this.drawCard(playerId);
