@@ -137,11 +137,17 @@ export class RoomManager {
     this.rooms = new Map(); // roomId → Room
   }
 
-  create(hostId, hostName, maxPlayers) {
+  /** 안 쓰는 방 코드. 24bit라 방이 쌓이면 충돌하고, 충돌하면 남의 방을 덮어쓴다 */
+  freeCode() {
+    let code;
+    do code = genRoomCode(); while (this.rooms.has(code));
+    return code;
+  }
+
+  /** code: 화면이 /api/room 으로 미리 받은 코드. 이미 있는 방인지는 부르는 쪽이 본다 */
+  create(hostId, hostName, maxPlayers, code = null) {
     const room = new Room(hostId, hostName, maxPlayers);
-    // 방 코드가 24bit라 방이 수천 개 쌓이면 생일 역설로 충돌한다.
-    // 충돌 시 기존 방을 덮어써 남의 방이 통째로 사라지므로 재발급.
-    while (this.rooms.has(room.id)) room.id = genRoomCode();
+    room.id = code && !this.rooms.has(code) ? code : this.freeCode();
     this.rooms.set(room.id, room);
     // 빈 방 자동 정리 (1시간 후) — unref: 이 타이머 하나 때문에 프로세스가
     // 살아있을 이유는 없다(서버는 소켓이 잡고 있고, 테스트는 그대로 종료돼야 함)

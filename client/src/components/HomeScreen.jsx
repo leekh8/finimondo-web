@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ACTION } from '../../../shared/protocol.js';
 import { useGameStore } from '../store/gameStore.js';
 import { useWebSocket, requestRoomCode } from '../hooks/useWebSocket.js';
@@ -27,7 +27,15 @@ export default function HomeScreen() {
   const [showRules, setShowRules] = useState(false);
   const [busy,      setBusy]      = useState(false);
 
-  const { connectAndEmit } = useWebSocket();
+  // 무료 서버가 잠들어 있으면 깨는 데 수십 초 걸린다. 멈춘 것처럼 보이지 않게 알린다
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!busy) { setSlow(false); return undefined; }
+    const t = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(t);
+  }, [busy]);
+
+  const { connectAndEmit, startLocal } = useWebSocket();
   const setMyName  = useGameStore(s => s.setMyName);
   const notify     = useGameStore(s => s.notify);
 
@@ -47,11 +55,12 @@ export default function HomeScreen() {
       if (tab === 'create') {
         await startNewRoom(n, { maxPlayers: maxP });
       } else if (tab === 'solo') {
-        // 사람 1 + 봇(soloTotal-1) — 서버가 봇을 채우고 자동 시작한다
-        await startNewRoom(n, { solo: true, botCount: soloTotal - 1 });
+        // 사람 1 + 봇(soloTotal-1). 브라우저 안에서 돌아 인터넷이 없어도 된다
+        startLocal({ playerName: n, botCount: soloTotal - 1 });
       } else {
         const r = roomId.trim().toUpperCase();
         if (!r) return;
+        await requestRoomCode();   // 코드는 안 쓴다. 잠든 서버는 소켓을 거절할 수 있어 먼저 깨운다
         await connectAndEmit(r, ACTION.JOIN_ROOM, { playerName: n, roomId: r });
       }
     } catch (e) {
@@ -127,7 +136,7 @@ export default function HomeScreen() {
               <span className="text-plasma font-black text-lg w-6 text-center">{soloTotal}</span>
             </div>
             <p className="text-white/40 text-xs text-center">
-              나 1명 + 🤖 AI {soloTotal - 1}명 · 대기 없이 바로 시작
+              나 1명 + 🤖 AI {soloTotal - 1}명, 인터넷 없이도 가능
             </p>
           </div>
         )}
@@ -156,7 +165,7 @@ export default function HomeScreen() {
           disabled={busy || !name.trim() || (tab === 'join' && roomId.trim().length < 6)}
         >
           {busy
-            ? '연결 중…'
+            ? (slow ? '서버 깨우는 중… (최대 1분)' : '연결 중…')
             : tab === 'create' ? '방 만들기 →' : tab === 'solo' ? '🤖 AI와 시작 →' : '참가하기 →'}
         </button>
       </div>

@@ -15,8 +15,8 @@ export default defineConfig({
         background_color: '#0B0A0F',
         display: 'standalone',
         icons: [
-          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          // icon-192.png, icon-512.png 는 만든 적이 없는 파일이었다. 있는 것을 쓴다
+          { src: '/favicon.svg', sizes: 'any', type: 'image/svg+xml' },
         ],
       },
     }),

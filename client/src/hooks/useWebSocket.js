@@ -1,6 +1,7 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { ACTION, EVENT, PING_FRAME } from '../../../shared/protocol.js';
 import { useGameStore } from '../store/gameStore.js';
+import { openLocalSocket } from '../local/localSocket.js';
 
 /**
  * 연결 모델
@@ -8,8 +9,9 @@ import { useGameStore } from '../store/gameStore.js';
  * 방 하나 = Durable Object 하나이므로, 접속 시점에 이미 방 코드를 알아야 한다.
  * (예전 Node 단일 서버는 아무 데나 붙은 뒤 CREATE/JOIN을 보내면 됐다)
  *
- *   방 만들기 / 혼자 하기 : POST /api/room 으로 코드를 발급받고 → 그 방에 연결
- *   방 참가              : 사용자가 입력한 코드로 바로 연결
+ *   방 만들기 : POST /api/room 으로 코드를 발급받고 → 그 방에 연결
+ *   방 참가   : 서버를 깨운 뒤(같은 POST) 사용자가 입력한 코드로 연결
+ *   혼자 하기 : 서버 없이 브라우저 안에서 (local/localSocket.js). 오프라인에서도 된다
  *
  * 그래서 연결은 마운트 시점이 아니라 "홈 화면에서 버튼을 누른 시점"에 시작한다.
  */
@@ -37,25 +39,44 @@ function wsUrl(room) {
 
 /** 새 방 코드 발급 — DO는 첫 연결 때 만들어지므로 여기선 코드만 받는다 */
 export async function requestRoomCode() {
-  const res = await fetch(`${apiBase()}/api/room`, { method: 'POST' });
+  let res;
+  try {
+    res = await fetch(`${apiBase()}/api/room`, { method: 'POST' });
+  } catch {
+    throw new Error('서버에 연결하지 못했습니다. 혼자 하기는 인터넷 없이도 됩니다');
+  }
   if (!res.ok) throw new Error(`방 코드 발급 실패 (${res.status})`);
   const { roomId } = await res.json();
   return roomId;
 }
 
+/** 쓰던 소켓을 놓는다. 온라인이든 혼자 하기든 다음 게임을 열기 전에 부른다 */
+function dropSocket() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (wsInstance) {
+    // 핸들러를 먼저 뗀다. 떼지 않으면 뒤늦게 도착한 onclose가 방금 만든 새 소켓
+    // 참조를 지우고 재연결 타이머까지 걸어버린다(방을 옮길 때 연결이 죽는 원인).
+    const old = wsInstance;
+    old.onopen = old.onmessage = old.onclose = old.onerror = null;
+    try { old.close(); } catch { /* 무시 */ }
+  }
+  wsInstance  = null;
+  currentRoom = null;
+}
+
+function receive(raw) {
+  try {
+    const { event, data } = JSON.parse(raw);
+    // 렌더를 기다리는 ref 가 아니라 지금 값을 쓴다 (연달아 온 메시지가 옛 상태를 보지 않게)
+    dispatch(event, data, useGameStore.getState());
+    listeners.forEach(fn => fn(event, data));
+  } catch (err) { console.error('[WS] 파싱 오류', err); }
+}
+
 function openSocket(room) {
   return new Promise((resolve, reject) => {
     if (wsInstance && wsInstance.readyState === 1 && currentRoom === room) return resolve(wsInstance);
-    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-
-    // 이전 소켓을 닫기 전에 핸들러를 떼어낸다.
-    // 떼지 않으면 뒤늦게 도착한 onclose가 방금 만든 새 소켓 참조를 지우고
-    // 재연결 타이머까지 걸어버린다(방을 옮길 때 연결이 죽는 원인).
-    if (wsInstance) {
-      const old = wsInstance;
-      old.onopen = old.onmessage = old.onclose = old.onerror = null;
-      try { old.close(); } catch { /* 무시 */ }
-    }
+    dropSocket();
 
     const ws = new WebSocket(wsUrl(room));
     wsInstance  = ws;
@@ -71,13 +92,7 @@ function openSocket(room) {
       resolve(ws);
     };
 
-    ws.onmessage = (e) => {
-      try {
-        const { event, data } = JSON.parse(e.data);
-        dispatch(event, data, storeRef.current);
-        listeners.forEach(fn => fn(event, data));
-      } catch (err) { console.error('[WS] 파싱 오류', err); }
-    };
+    ws.onmessage = (e) => receive(e.data);
 
     ws.onclose = () => {
       if (wsInstance !== ws) return;      // 이미 다른 소켓으로 교체된 뒤라면 무시
@@ -132,7 +147,14 @@ export function useWebSocket() {
     }
   }, []);
 
-  return { emit, on, connectAndEmit };
+  /** 혼자 하기: 서버 없이 브라우저 안에서 시작 */
+  const startLocal = useCallback((payload) => {
+    dropSocket();
+    wsInstance = openLocalSocket(receive);
+    wsInstance.send(JSON.stringify({ action: ACTION.CREATE_ROOM, payload: { ...payload, solo: true } }));
+  }, []);
+
+  return { emit, on, connectAndEmit, startLocal };
 }
 
 // ── 서버 이벤트 → 스토어 업데이트 ──────────────────────
@@ -146,7 +168,8 @@ function dispatch(event, data, store) {
       break;
 
     case EVENT.ROOM_JOINED:
-      store.setMyInfo(data.playerId, store.myName, data.token, data.isHost);
+      // 대기실에서 끊겼다 붙으면 서버가 토큰을 다시 주지 않는다. 지우면 다음에 못 돌아온다
+      store.setMyInfo(data.playerId, store.myName, data.token ?? store.myToken, data.isHost);
       store.setRoom(data.roomId, data.maxPlayers, data.players);
       store.setScene('lobby');
       break;

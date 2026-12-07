@@ -59,11 +59,15 @@ function onCreateRoom(ws, payload, rooms, clients) {
   const playerName = cleanName(payload.playerName);
   if (!playerName) return send(ws, EVENT.ERROR, { code: ERROR_CODE.INVALID_NAME, message: '이름을 입력해주세요' });
 
+  // 받은 코드로 이미 누가 방을 만들었다 (worker 와 같은 응답)
+  if (ws.roomCode && rooms.get(ws.roomCode))
+    return send(ws, EVENT.ERROR, { code: ERROR_CODE.GAME_ALREADY_STARTED, message: '이미 사용 중인 방 코드입니다' });
+
   // ── 혼자 하기(AI 봇) ─────────────────────────────────────
   if (solo) return onCreateSolo(ws, playerName, botCount, rooms, clients);
 
   const playerId = genId();
-  const room     = rooms.create(playerId, playerName, maxPlayers);
+  const room     = rooms.create(playerId, playerName, maxPlayers, ws.roomCode);
   const player   = room.playerById(playerId);
   clients.set(ws, { playerId, roomId: room.id });
   send(ws, EVENT.ROOM_CREATED, { roomId: room.id, playerId, token: player.token, isHost: true, players: room.players.map(lobbyPlayer), maxPlayers: room.maxPlayers });
@@ -76,7 +80,7 @@ function onCreateSolo(ws, playerName, botCount, rooms, clients) {
   const n     = Math.min(Math.max(Number(botCount) || 1, 1), CONFIG.MAX_PLAYERS - 1);
   const total = n + 1; // 사람 1 + 봇 n
   const playerId = genId();
-  const room     = rooms.create(playerId, playerName, total);
+  const room     = rooms.create(playerId, playerName, total, ws.roomCode);
   for (let i = 1; i <= n; i++) room.addBot(`AI ${i}`);
 
   const player = room.playerById(playerId);

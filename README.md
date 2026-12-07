@@ -119,6 +119,16 @@ npm run dev:client    # http://localhost:5173
 Render 쪽은 무료 플랜이라 15분 무활동 뒤 잠든다. 첫 요청이 20초쯤 걸린다
 (실측 21.3초). Cloudflare 로 옮기면 그 콜드스타트가 없어지는 것이 옮기려던 까닭이다.
 
+🛑 화면은 `POST /api/room` 으로 방 코드를 받은 뒤 `/ws?room=코드` 로 붙는다. 이 약속은
+Node 서버(`server/src/index.js`)와 worker 양쪽에 있어야 한다. 2026-07-22 에 worker 에만
+넣어서 Render 에서는 2026-12-07 까지 방 만들기와 혼자 하기가 404 로 실패했다.
+
+### 오프라인
+
+- 인터넷이 될 때 한 번 열면 화면이 기기에 저장된다(vite-plugin-pwa). 그 뒤로는 인터넷 없이 「혼자 하기」 가능
+- 혼자 하기는 서버 코드(`handler.js`, `game/`)를 브라우저 안에서 그대로 돌린다(`client/src/local/localSocket.js`)
+- 방 만들기, 방 참가는 인터넷이 있어야 한다
+
 ### 배포 (Cloudflare, 아직 안 함)
 
 ```bash
@@ -150,6 +160,7 @@ WebSocket 인입 메시지를 20:1로 환산해 차감한다. keepalive ping은
 | **카드 애니메이션** | 카드 낼 때/드로우 시 애니메이션 |
 | **효과음** | Web Audio API 합성음 (외부 파일 없음) |
 | **턴 타이머** | 25초, 10초 남으면 경고음 |
+| **오프라인** | 혼자 하기는 인터넷 없이 가능 |
 | **PWA 설치** | iOS/Android 홈화면 추가 지원 |
 
 ## 게임 룰 (Finimondo)
