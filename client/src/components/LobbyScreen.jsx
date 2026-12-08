@@ -13,6 +13,8 @@ export default function LobbyScreen() {
   const lobbyPlayers   = useGameStore(s => s.lobbyPlayers);
   const maxPlayers     = useGameStore(s => s.maxPlayers);
   const notify         = useGameStore(s => s.notify);
+  const spectator      = useGameStore(s => s.spectator);
+  const spectators     = useGameStore(s => s.spectators);
 
   async function copy(text, done) {
     try { await navigator.clipboard.writeText(text); notify(done, 'info'); }
@@ -45,9 +47,12 @@ export default function LobbyScreen() {
           ))}
         </ul>
         {empty > 0 && <p className="px-3 py-3 text-soft text-sm">{empty}자리 비어 있음</p>}
+        {spectators > 0 && <p className="px-3 text-soft text-sm">관전 {spectators}명</p>}
       </div>
 
-      {isHost ? (
+      {spectator ? (
+        <p role="status" className="text-soft">관전 중. 방장이 시작하면 판을 볼 수 있습니다</p>
+      ) : isHost ? (
         <button className="btn-primary w-full max-w-sm" onClick={() => emit(ACTION.START_GAME, {})} disabled={!canStart}>
           {canStart ? '게임 시작' : '한 명 더 들어오면 시작할 수 있습니다'}
         </button>

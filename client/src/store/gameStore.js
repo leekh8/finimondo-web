@@ -9,15 +9,19 @@ export const useGameStore = create((set, get) => ({
   myToken: null,
   myName:  '',
   isHost:  false,
+  spectator: false,   // 관전 중이면 true. 손패가 없고 수를 둘 수 없다
+  solo:      false,   // 혼자 하기(봇 상대)
 
   // ── 방 ──────────────────────────────────────────────────
   roomId:       null,
   maxPlayers:   5,
   lobbyPlayers: [],
+  spectators:   0,    // 이 방 관전자 수
 
   // ── 게임 상태 ────────────────────────────────────────────
   game:       null,
   lastAction: null,   // { actorId, topCard, events } — 애니메이션 트리거
+  eliminatedOrder: [], // 탈락한 순서 (결과 화면 순위, 전적)
 
   // ── 채팅 ─────────────────────────────────────────────────
   chatMessages: [],   // [{ playerId, name, message, ts, system }]
@@ -68,8 +72,8 @@ export const useGameStore = create((set, get) => ({
 
   reset: () => set({
     scene: 'home', myId: null, myToken: null, myName: '',
-    isHost: false, roomId: null, lobbyPlayers: [],
-    game: null, lastAction: null, selectedCardId: null,
+    isHost: false, spectator: false, solo: false, roomId: null, lobbyPlayers: [], spectators: 0,
+    game: null, lastAction: null, eliminatedOrder: [], selectedCardId: null,
     notification: null, chatMessages: [], chatUnread: 0, chatOpen: false,
   }),
 }));

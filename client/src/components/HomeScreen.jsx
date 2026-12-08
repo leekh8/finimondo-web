@@ -3,6 +3,7 @@ import { ACTION } from '../../../shared/protocol.js';
 import { useGameStore } from '../store/gameStore.js';
 import { useWebSocket, requestRoomCode } from '../hooks/useWebSocket.js';
 import RulesModal from './RulesModal.jsx';
+import StatsSheet from './StatsSheet.jsx';
 import { ELEMENT, Mark } from './Element.jsx';
 
 /** 2 ~ 8명. 휴대폰에서 한 명씩 바꾸기 쉽게 단추로 */
@@ -38,6 +39,7 @@ export default function HomeScreen() {
   const [maxP,   setMaxP]   = useState(5);
   const [soloTotal, setSoloTotal] = useState(4);   // 사람1 + 봇(soloTotal-1)
   const [showRules, setShowRules] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const [busy,      setBusy]      = useState(false);
 
   // 무료 서버가 잠들어 있으면 깨는 데 수십 초 걸린다. 멈춘 것처럼 보이지 않게 알린다
@@ -78,6 +80,21 @@ export default function HomeScreen() {
         await requestRoomCode();   // 코드는 안 쓴다. 잠든 서버는 소켓을 거절할 수 있어 먼저 깨운다
         await connectAndEmit(r, ACTION.JOIN_ROOM, { playerName: n, roomId: r });
       }
+    } catch (e) {
+      notify(e.message || '연결에 실패했습니다', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // 관전: 방 코드만 있으면 된다. 손패는 보이지 않고 수도 둘 수 없다
+  async function spectate() {
+    const r = roomId.trim().toUpperCase();
+    if (r.length < 6 || busy) return;
+    setBusy(true);
+    try {
+      await requestRoomCode();   // 잠든 서버를 먼저 깨운다 (참가와 같다)
+      await connectAndEmit(r, ACTION.SPECTATE, { roomId: r });
     } catch (e) {
       notify(e.message || '연결에 실패했습니다', 'error');
     } finally {
@@ -135,11 +152,20 @@ export default function HomeScreen() {
             ? (slow ? '서버 깨우는 중… (최대 1분)' : '연결 중…')
             : tab === 'create' ? '방 만들기' : tab === 'solo' ? '혼자 시작' : '참가하기'}
         </button>
+        {tab === 'join' && (
+          <button type="button" className="btn-ghost" disabled={busy || roomId.trim().length < 6} onClick={spectate}>
+            관전하기 <span className="text-soft font-normal text-sm">닉네임 없이, 손패는 안 보임</span>
+          </button>
+        )}
       </form>
 
-      <button onClick={() => setShowRules(true)} className="tool">규칙과 카드 설명</button>
+      <div className="flex gap-2">
+        <button onClick={() => setShowStats(true)} className="tool">내 전적</button>
+        <button onClick={() => setShowRules(true)} className="tool">규칙과 카드 설명</button>
+      </div>
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+      {showStats && <StatsSheet onClose={() => setShowStats(false)} />}
     </div>
   );
 }

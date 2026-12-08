@@ -1,7 +1,8 @@
 import { useEffect, useCallback, useRef } from 'react';
-import { ACTION, EVENT, PING_FRAME } from '../../../shared/protocol.js';
+import { ACTION, EVENT, ERROR_CODE, PING_FRAME } from '../../../shared/protocol.js';
 import { useGameStore } from '../store/gameStore.js';
 import { openLocalSocket } from '../local/localSocket.js';
+import { makeRecord, recordGame } from '../lib/stats.js';
 
 /**
  * 연결 모델
@@ -91,9 +92,11 @@ function openSocket(room) {
 
     ws.onopen = () => {
       retryCount = 0;
-      // 끊겼다 붙은 경우에만 자리 복구 (최초 연결은 CREATE/JOIN이 뒤따른다)
-      const { myId, myToken, roomId } = storeRef.current ?? {};
-      if (myId && myToken && roomId === room) {
+      // 끊겼다 붙은 경우에만 자리 복구 (최초 연결은 CREATE/JOIN/SPECTATE가 뒤따른다)
+      const { myId, myToken, roomId, spectator } = useGameStore.getState();
+      if (spectator && roomId === room) {
+        ws.send(JSON.stringify({ action: ACTION.SPECTATE, payload: { roomId } }));
+      } else if (myId && myToken && roomId === room) {
         ws.send(JSON.stringify({ action: ACTION.RECONNECT, payload: { roomId, playerId: myId, token: myToken } }));
       }
       resolve(ws);
@@ -169,6 +172,7 @@ function dispatch(event, data, store) {
   if (!store) return;
   switch (event) {
     case EVENT.ROOM_CREATED:
+      useGameStore.setState({ solo: !!data.solo, spectator: false });
       store.setMyInfo(data.playerId, store.myName, data.token, true);
       store.setRoom(data.roomId, data.maxPlayers, data.players);
       store.setScene('lobby');
@@ -181,13 +185,26 @@ function dispatch(event, data, store) {
       store.setScene('lobby');
       break;
 
+    case EVENT.SPECTATE_JOINED:
+      useGameStore.setState({ spectator: true, myId: null, myToken: null, isHost: false, spectators: data.spectators ?? 0 });
+      store.setRoom(data.roomId, data.maxPlayers, data.players);
+      if (data.state) {
+        store.applySnapshot(data.state, null);
+        store.setScene(data.state.status === 'playing' ? 'game' : 'result');
+      } else {
+        store.setScene('lobby');
+      }
+      break;
+
     case EVENT.ROOM_UPDATED:
       store.updateLobbyPlayers(data.players);
+      if (Number.isInteger(data.spectators)) useGameStore.setState({ spectators: data.spectators });
       // 방장이 나가면 다음 사람이 방장이 된다
       if (data.hostId) useGameStore.setState({ isHost: data.hostId === store.myId });
       break;
 
     case EVENT.GAME_STARTED:
+      useGameStore.setState({ eliminatedOrder: [] });
       store.applySnapshot(data.state, null);
       store.setScene('game');
       break;
@@ -202,20 +219,32 @@ function dispatch(event, data, store) {
       store.setScene(data.state.status === 'playing' ? 'game' : 'lobby');
       break;
 
-    case EVENT.GAME_OVER:
-      store.applySnapshot({ ...store.game, winnerId: data.winnerId }, null);
+    case EVENT.GAME_OVER: {
+      const game = { ...store.game, winnerId: data.winnerId };
+      store.applySnapshot(game, null);
+      // 전적은 이 기기에만 남긴다. 관전은 기록하지 않는다
+      if (!store.spectator) {
+        recordGame(makeRecord({ game, myId: store.myId, roomId: store.roomId, solo: store.solo, eliminatedOrder: useGameStore.getState().eliminatedOrder }));
+      }
       store.setScene('result');
       break;
+    }
 
     case EVENT.CHAT_MESSAGE:
       store.addChatMessage(data);
       break;
 
     case EVENT.PLAYER_ELIMINATED:
+      useGameStore.setState(s => ({ eliminatedOrder: s.eliminatedOrder.includes(data.playerId) ? s.eliminatedOrder : [...s.eliminatedOrder, data.playerId] }));
       store.notify(`${data.name} 탈락`, 'warn');
       break;
 
     case EVENT.ERROR:
+      // 관전하던 방이 닫혔거나 없어졌으면 처음 화면으로
+      if (data.code === ERROR_CODE.ROOM_CLOSED || (store.spectator && data.code === ERROR_CODE.ROOM_NOT_FOUND)) {
+        dropSocket();
+        store.reset();
+      }
       store.notify(data.message || data.code, 'error');
       break;
 

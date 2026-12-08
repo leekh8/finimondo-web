@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { ACTION, CARD_TYPE, CONFIG } from '../../../shared/protocol.js';
 import { canPlay, isDrawCard, needsColorChoice } from '../../../server/src/game/rules.js';
 import { useGameStore } from '../store/gameStore.js';
@@ -11,8 +11,27 @@ import ColorPicker from './ColorPicker.jsx';
 import SwapPicker from './SwapPicker.jsx';
 import ChatBox from './ChatBox.jsx';
 import RulesModal from './RulesModal.jsx';
+import { flyFrom, flyTo, vibrate, reducedMotion } from '../lib/motion.js';
 
 const MAX = CONFIG.MAX_HAND_SIZE;
+const MAX_FLIGHTS = 6;   // 한 번에 날리는 카드 뒷면 수 (+20 을 받아도 6장만 보인다)
+
+/** 더미에서 누군가에게 날아가는 카드 뒷면 한 장. 끝나면 스스로 치운다 */
+function Flight({ from, to, delay, onDone }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const a = flyTo(ref.current, from, to, { delay });
+    if (!a) { onDone(); return undefined; }
+    a.onfinish = onDone;
+    a.oncancel = onDone;
+    return () => { a.onfinish = a.oncancel = null; a.cancel(); };
+  }, []);
+  return (
+    <span ref={ref} aria-hidden="true" className="fixed z-40 pointer-events-none" style={{ left: from.left, top: from.top }}>
+      <CardBack size="lg" />
+    </span>
+  );
+}
 
 export default function GameScreen() {
   const game = useGameStore(s => s.game);
@@ -33,6 +52,8 @@ function Board({ game }) {
   const chatUnread      = useGameStore(s => s.chatUnread);
   const openChat        = useGameStore(s => s.openChat);
   const closeChat       = useGameStore(s => s.closeChat);
+  const spectator       = useGameStore(s => s.spectator);
+  const spectators      = useGameStore(s => s.spectators);
 
   const [pendingCardId, setPendingCardId] = useState(null);   // 색을 고르는 중인 와일드
   const [drawAnim,      setDrawAnim]      = useState(false);
@@ -45,6 +66,15 @@ function Board({ game }) {
 
   const prevTurnId  = useRef(null);
   const prevHandLen = useRef(null);
+
+  // 연출용 자리. 카드가 어디서 어디로 날아가는지 화면 위치로 잰다
+  const pileRef   = useRef(null);
+  const deckRef   = useRef(null);
+  const handRef   = useRef(null);
+  const otherRefs = useRef(new Map());   // playerId → 상대 칸
+  const launch    = useRef(null);         // 내가 낸 카드의 손패 위치 { id, rect }
+  const prevTopId = useRef(game.topCard?.id);
+  const [flights, setFlights] = useState([]);
 
   const me       = game.players.find(p => p.id === myId);
   const myHand   = me?.hand ?? [];
@@ -63,7 +93,10 @@ function Board({ game }) {
 
   // 내 차례 사운드. 차례가 넘어가면 고르던 것을 치운다
   useEffect(() => {
-    if (isMyTurn && prevTurnId.current !== game.currentPlayerId) play('myTurn');
+    if (isMyTurn && prevTurnId.current !== game.currentPlayerId) {
+      play('myTurn');
+      vibrate([40, 60, 40]);   // 지원하는 휴대폰만. 움직임 줄이기면 하지 않는다
+    }
     if (!isMyTurn) { setPendingCardId(null); deselectCard(); }
     prevTurnId.current = game.currentPlayerId;
   }, [game.currentPlayerId]);
@@ -89,10 +122,46 @@ function Board({ game }) {
     else play('playCard');
   }, [lastAction]);
 
+  // 맨 위 카드가 바뀌면 낸 사람 쪽에서 더미로 날아오게 한다
+  useLayoutEffect(() => {
+    const id = game.topCard?.id;
+    if (id === prevTopId.current) return;
+    prevTopId.current = id;
+    const actor = lastAction?.actorId;
+    let from = null;
+    if (launch.current?.id === id) from = launch.current.rect;
+    else if (actor && actor !== myId) from = otherRefs.current.get(actor)?.getBoundingClientRect();
+    launch.current = null;
+    if (!from && pileRef.current) {
+      // 어디서 왔는지 모르면 아래에서 살짝 올라온다
+      const r = pileRef.current.getBoundingClientRect();
+      from = { left: r.left, top: r.top + 24, width: r.width, height: r.height };
+    }
+    flyFrom(pileRef.current, from);
+  }, [game.topCard?.id]);
+
+  // 누가 뽑으면 더미에서 그 사람 쪽으로 카드 뒷면이 날아간다
+  useEffect(() => {
+    if (!lastAction || reducedMotion()) return;
+    const n = (lastAction.events ?? [])
+      .filter(e => e.type === 'drew' || e.type === 'drewPending')
+      .reduce((k, e) => k + (Number(e.count) || 0), 0);
+    if (!n || !deckRef.current) return;
+    const actor = lastAction.actorId;
+    const target = actor === myId ? handRef.current : otherRefs.current.get(actor);
+    if (!target) return;
+    const from = deckRef.current.getBoundingClientRect();
+    const to = target.getBoundingClientRect();
+    const stamp = Date.now();
+    setFlights(fs => [...fs, ...Array.from({ length: Math.min(n, MAX_FLIGHTS) }, (_, i) => ({ key: `${stamp}-${i}`, from, to, delay: i * 70 }))]);
+  }, [lastAction]);
+
   function submit(card, chosenColor = null) {
     if (needsColorChoice(card) && !chosenColor) { setPendingCardId(card.id); return; }
     if (sent) return;
     setSent(true);
+    const el = handRef.current?.querySelector(`[data-card-id="${card.id}"]`);
+    launch.current = el ? { id: card.id, rect: el.getBoundingClientRect() } : null;
     play(chosenColor ? 'colorChosen' : 'playCard');
     emit(ACTION.PLAY_CARD, { cardId: card.id, chosenColor });
     setPendingCardId(null);
@@ -113,7 +182,8 @@ function Board({ game }) {
   }
 
   const status =
-    me?.eliminated                ? `탈락했습니다. ${current?.name ?? ''} 차례`
+    spectator                     ? `관전 중. ${current?.name ?? ''} 차례`
+    : me?.eliminated              ? `탈락했습니다. ${current?.name ?? ''} 차례`
     : !isMyTurn                   ? `${current?.name ?? ''} 차례`
     : game.waitingFor             ? '선택을 기다리는 중'
     : game.pendingDraw && okCount ? `내 차례. 받아넘길 카드 ${okCount}장`
@@ -140,7 +210,8 @@ function Board({ game }) {
   return (
     <div className="board">
       <div className="board-tools">
-        <button onClick={() => { if (window.confirm('게임에서 나갈까요?')) leaveGame(); }} className="tool mr-auto">나가기</button>
+        <button onClick={() => { if (spectator || window.confirm('게임에서 나갈까요?')) leaveGame(); }} className="tool">나가기</button>
+        <span className="mr-auto px-2 text-sm text-soft">{spectators > 0 && `관전 ${spectators}명`}</span>
         <button onClick={chatOpen ? closeChat : openChat} aria-expanded={chatOpen} className="tool">
           채팅{chatUnread > 0 && <b className="ml-1 text-sulfur">{chatUnread}</b>}
         </button>
@@ -154,6 +225,7 @@ function Board({ game }) {
           const turn = p.id === game.currentPlayerId;
           return (
             <li key={p.id} aria-current={turn || undefined}
+              ref={el => { if (el) otherRefs.current.set(p.id, el); else otherRefs.current.delete(p.id); }}
               className={`min-w-0 px-2 py-1.5 rounded-md text-sm font-bold ${p.eliminated ? 'text-soft' : turn ? 'bg-sulfur text-ash' : 'bg-bg-card'}`}>
               <span className="flex justify-between gap-1">
                 <span className={`truncate ${p.eliminated ? 'line-through' : ''}`}>{p.name}</span>
@@ -170,7 +242,7 @@ function Board({ game }) {
 
       <div className="board-pile">
         <div className="flex items-center justify-center gap-4">
-          <button onClick={draw} disabled={!canAct} aria-label={`더미에서 ${drawN}장 뽑고 넘기기`} className="relative rounded-lg">
+          <button ref={deckRef} onClick={draw} disabled={!canAct} aria-label={`더미에서 ${drawN}장 뽑고 넘기기`} className="relative rounded-lg">
             <CardBack size="lg" />
             {game.pendingDraw && (
               <span className="absolute -top-2 left-1/2 -translate-x-1/2 bg-ember text-ash text-sm font-black px-2 rounded whitespace-nowrap">
@@ -179,8 +251,8 @@ function Board({ game }) {
             )}
           </button>
           {game.topCard && (
-            <span role="img" aria-label={`맨 위 카드 ${cardName(game.topCard)}`}>
-              <Card key={game.topCard.id} card={game.topCard} size="lg" anim="animate-card-play" />
+            <span ref={pileRef} role="img" aria-label={`맨 위 카드 ${cardName(game.topCard)}`} className="inline-block">
+              <Card key={game.topCard.id} card={game.topCard} size="lg" />
             </span>
           )}
         </div>
@@ -197,6 +269,9 @@ function Board({ game }) {
       <div className="board-me">
         <p role="status" className={`text-center font-bold ${isMyTurn ? 'text-white' : 'text-soft'}`}>{status}</p>
         <div className="h-5">{canAct && <TurnTimer startedAt={game.turnStartedAt} onWarn={() => play('timerWarn')} />}</div>
+        {spectator ? (
+          <p className="text-center text-sm text-soft">관전 중에는 누구의 손패도 보이지 않습니다</p>
+        ) : (<>
         <p aria-live="polite" className={`text-center text-sm min-h-[20px] ${selected ? 'text-white' : 'text-sulfur font-bold'}`}>{note}</p>
         <div className="flex gap-2 w-full max-w-md mx-auto">
           <button className="btn-primary flex-1" disabled={!canSubmit || sent} onClick={() => submit(selected)}>내기</button>
@@ -204,12 +279,12 @@ function Board({ game }) {
             {drawKills ? `${drawN}장 뽑으면 탈락` : `${drawN}장 뽑고 넘기기`}
           </button>
         </div>
-        <div className="hand" role="group" aria-label={`내 손패 ${myHand.length}장`}>
+        <div ref={handRef} className="hand" role="group" aria-label={`내 손패 ${myHand.length}장`}>
           {myHand.map((card, idx) => {
             const playable = canAct && ok(card);
             const isSel = selected?.id === card.id;
             return (
-              <button key={card.id} type="button" onClick={() => tapCard(card)} aria-pressed={isSel} aria-disabled={!canAct}
+              <button key={card.id} data-card-id={card.id} type="button" onClick={() => tapCard(card)} aria-pressed={isSel} aria-disabled={!canAct}
                 aria-label={[cardName(card), cardDescription(card), canAct && (playable ? '낼 수 있음' : '낼 수 없음')].filter(Boolean).join(', ')}
                 className="rounded-lg">
                 <Card card={card} dim={canAct && !playable} selected={isSel}
@@ -218,7 +293,12 @@ function Board({ game }) {
             );
           })}
         </div>
+        </>)}
       </div>
+
+      {flights.map(f => (
+        <Flight key={f.key} {...f} onDone={() => setFlights(fs => fs.filter(x => x.key !== f.key))} />
+      ))}
 
       {pendingCard && (
         <ColorPicker onChoose={c => submit(pendingCard, c)} onCancel={() => setPendingCardId(null)}>

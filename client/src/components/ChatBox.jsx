@@ -13,6 +13,7 @@ export default function ChatBox() {
   const chatOpen            = useGameStore(s => s.chatOpen);
   const closeChat           = useGameStore(s => s.closeChat);
   const myId                = useGameStore(s => s.myId);
+  const spectator           = useGameStore(s => s.spectator);
 
   useEffect(() => {
     if (chatOpen && messagesRef.current) {
@@ -49,11 +50,15 @@ export default function ChatBox() {
         ))}
       </div>
 
+      {spectator ? (
+        <p className="p-2 text-sm text-soft">관전 중에는 읽기만 합니다</p>
+      ) : (
       <form onSubmit={send} className="flex gap-2 p-2">
         <input className="input flex-1 min-w-0" aria-label="메시지" placeholder="메시지" maxLength={80}
           value={input} onChange={e => setInput(e.target.value)} />
         <button disabled={!input.trim()} className="btn-ghost whitespace-nowrap">보내기</button>
       </form>
+      )}
     </section>
   );
 }
