@@ -163,19 +163,28 @@ function uninstallChecks() {
 //  WebSocket 봇 클라이언트
 // ─────────────────────────────────────────────────────────
 
-/** 받은 데이터에 남의 손패가 들어 있는가. viewerId=null 은 관전자 */
+/** 카드 한 장 모양 (cards.js createDeck 이 만드는 것) */
+const isCard = c => !!c && typeof c === 'object' && 'id' in c && typeof c.type === 'string' && typeof c.color === 'string';
+// 판 밖으로 나가면 안 되는 더미. 비어 있어도 실리면 유출이다(덱 순서, 버린 더미 전체)
+const PILE_KEYS = new Set(['deck', 'discardPile']);
+
+/**
+ * 받은 데이터에 남의 손패, 덱, 버린 더미가 들어 있는가. viewerId=null 은 관전자.
+ * 키 이름(hand, cards)만 보면 다른 이름으로 실린 카드 배열을 놓친다. 그래서 카드 모양 원소가 든 배열은 키와 상관없이 본다
+ */
 function leakedHands(msg, viewerId) {
   const found = [];
   const walk = (v, path) => {
     if (!v || typeof v !== 'object') return;
     if (Array.isArray(v)) { v.forEach((x, i) => walk(x, `${path}[${i}]`)); return; }
     for (const [k, x] of Object.entries(v)) {
-      if ((k === 'hand' || k === 'cards') && Array.isArray(x) && x.length) {
+      if (PILE_KEYS.has(k)) { found.push(`${path}.${k}`); continue; }
+      if (Array.isArray(x) && x.length && (k === 'hand' || k === 'cards' || x.some(isCard))) {
         // 내 손패(snapshot.players[me].hand), 내가 뽑은 카드, 룰렛 공개(규칙상 참가자에게 공개)는 허용
         const owner = v.id ?? v.targetId ?? null;
-        const okMine = viewerId && owner === viewerId;
+        const okMine = viewerId && k === 'hand' && owner === viewerId;
         const okDrew = viewerId && k === 'cards' && v.type === 'drew' && msg.data?.lastAction?.actorId === viewerId;
-        const okReveal = viewerId && v.type === 'revealHand';
+        const okReveal = viewerId && k === 'hand' && v.type === 'revealHand';
         if (!(okMine || okDrew || okReveal)) found.push(`${path}.${k}`);
       }
       walk(x, `${path}.${k}`);
@@ -325,6 +334,26 @@ beforeAll(async () => {
 afterAll(async () => {
   uninstallChecks();
   await srv?.close();
+});
+
+describe('유출 검사 자체', () => {
+  const card = { id: 1, type: 'number', color: 'red', value: 3 };
+  const snap = (extra = {}) => ({ event: EVENT.STATE_SNAPSHOT, data: { state: { players: [{ id: 'me', hand: [card] }, { id: 'you', handCount: 1 }], ...extra }, lastAction: { actorId: 'you', events: [] } } });
+
+  it('내 손패는 허용하고, 남의 손패와 관전자가 받은 손패는 잡는다', () => {
+    expect(leakedHands(snap(), 'me')).toEqual([]);
+    expect(leakedHands(snap(), 'you')).toEqual(['STATE_SNAPSHOT.state.players[0].hand']);
+    expect(leakedHands(snap(), null)).toHaveLength(1);
+  });
+
+  it('deck, discardPile 은 비어 있어도 실리면 잡는다', () => {
+    expect(leakedHands(snap({ deck: [card] }), 'me')).toEqual(['STATE_SNAPSHOT.state.deck']);
+    expect(leakedHands(snap({ discardPile: [] }), 'me')).toEqual(['STATE_SNAPSHOT.state.discardPile']);
+  });
+
+  it('다른 이름으로 실린 카드 배열도 잡는다', () => {
+    expect(leakedHands(snap({ players: [{ id: 'you', stash: [card] }] }), 'me')).toEqual(['STATE_SNAPSHOT.state.players[0].stash']);
+  });
 });
 
 describe('한 판 끝까지 (실서버 + WebSocket 봇 4명)', () => {
