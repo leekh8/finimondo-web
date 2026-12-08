@@ -1,5 +1,6 @@
 import { ACTION, EVENT, CONFIG, ERROR_CODE } from '../../../shared/protocol.js';
 import { computeBotMove, chooseBotColor, chooseBotSwapTarget } from '../game/bot.js';
+import { eventsFor } from '../game/visibility.js';
 
 // 봇이 수를 두기 전 딜레이(ms) — "AI가 두는 게 보이게" + 봇 연쇄 턴 텀
 const BOT_MIN_DELAY = 800;
@@ -26,6 +27,10 @@ function allowMessage(ws) {
   return true;
 }
 
+// 관전자가 보낼 수 있는 액션. 나머지(수 두기, 채팅, 방 만들기 등)는 막는다
+const SPECTATOR_ACTIONS = new Set([ACTION.LEAVE_ROOM, ACTION.PING]);
+const ROOM_CODE_RE      = /^[0-9A-F]{6}$/;
+
 /** 이름 정규화 — 공백 축약 + 길이 제한. 초과분은 거절 대신 잘라서 수용. */
 function cleanName(raw) {
   return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, CONFIG.NAME_MAX_LEN);
@@ -38,7 +43,10 @@ export function handleMessage(ws, rawData, rooms, clients) {
   let msg;
   try { msg = JSON.parse(rawData); }
   catch { return send(ws, EVENT.ERROR, { message: '잘못된 JSON' }); }
-  const { action, payload = {} } = msg;
+  const { action } = msg;
+  const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
+  if (clients.get(ws)?.spectator && !SPECTATOR_ACTIONS.has(action))
+    return send(ws, EVENT.ERROR, { code: ERROR_CODE.SPECTATOR_READ_ONLY, message: '관전 중에는 할 수 없습니다' });
   switch (action) {
     case ACTION.CREATE_ROOM:  return onCreateRoom(ws, payload, rooms, clients);
     case ACTION.JOIN_ROOM:    return onJoinRoom(ws, payload, rooms, clients);
@@ -49,6 +57,7 @@ export function handleMessage(ws, rawData, rooms, clients) {
     case ACTION.CHOOSE_SWAP:  return onChooseSwap(ws, payload, rooms, clients);
     case ACTION.LEAVE_ROOM:   return onLeave(ws, rooms, clients);
     case ACTION.RECONNECT:    return onReconnect(ws, payload, rooms, clients);
+    case ACTION.SPECTATE:     return onSpectate(ws, payload, rooms, clients);
     case ACTION.CHAT:         return onChat(ws, payload, rooms, clients);
     case ACTION.PING:         return send(ws, EVENT.PONG, {});
     default: send(ws, EVENT.ERROR, { message: `알 수 없는 액션: ${action}` });
@@ -106,7 +115,7 @@ function onJoinRoom(ws, payload, rooms, clients) {
   if (!result.ok) return send(ws, EVENT.ERROR, { code: result.code });
   clients.set(ws, { playerId, roomId: room.id });
   send(ws, EVENT.ROOM_JOINED, { roomId, playerId, token: result.token, isHost: false, players: room.players.map(lobbyPlayer), maxPlayers: room.maxPlayers });
-  broadcastRoom(ws, room, clients, EVENT.ROOM_UPDATED, { players: room.players.map(lobbyPlayer) });
+  broadcastRoom(ws, room, clients, EVENT.ROOM_UPDATED, roomInfo(room, clients));
   broadcastRoomAll(room, clients, EVENT.CHAT_MESSAGE, { playerId: 'system', name: '시스템', message: `${playerName}님이 입장했습니다.`, ts: Date.now(), system: true });
 }
 
@@ -114,17 +123,23 @@ function onLeave(ws, rooms, clients) {
   const ctx = clients.get(ws);
   clients.delete(ws);
   const room = ctx && rooms.get(ctx.roomId);
+  if (room && ctx.spectator) return broadcastRoomAll(room, clients, EVENT.ROOM_UPDATED, roomInfo(room, clients));
   const player = room?.playerById(ctx.playerId);
   if (!player) return;
   if (!room.leave(ctx.playerId)) {
-    // 사람이 다 나갔다. 봇끼리 계속 두지 않게 방을 치운다
+    // 사람이 다 나갔다. 봇끼리 계속 두지 않게 방을 치운다. 남은 관전자에게는 방이 닫혔다고 알린다
     clearTimeout(room._turnTimer);
     clearTimeout(room._botTimer);
     room.game = null;
     rooms.rooms.delete(room.id);
+    for (const [cws, c] of clients) {
+      if (c.roomId !== room.id) continue;
+      send(cws, EVENT.ERROR, { code: ERROR_CODE.ROOM_CLOSED, message: '사람이 모두 나가 방이 닫혔습니다' });
+      clients.delete(cws);
+    }
     return;
   }
-  broadcastRoomAll(room, clients, EVENT.ROOM_UPDATED, { players: room.players.map(lobbyPlayer), hostId: room.hostId });
+  broadcastRoomAll(room, clients, EVENT.ROOM_UPDATED, roomInfo(room, clients));
   broadcastRoomAll(room, clients, EVENT.CHAT_MESSAGE, { playerId: 'system', name: '시스템', message: `${player.name}님이 나갔습니다.`, ts: Date.now(), system: true });
   driveBots(room, clients);
 }
@@ -213,8 +228,40 @@ function onReconnect(ws, payload, rooms, clients) {
   }
 }
 
+/**
+ * 관전. 방 코드만 알면 들어온다. 손패는 아무 것도 받지 않는다(snapshot(null), eventsFor(..., null)).
+ * 진행 중인 판도 볼 수 있어 방 코드를 훑는 데 쓰일 수 있으므로, 없는 코드를 여러 번 대면 끊는다.
+ */
+function onSpectate(ws, payload, rooms, clients) {
+  if (clients.has(ws))
+    return send(ws, EVENT.ERROR, { code: ERROR_CODE.SPECTATOR_READ_ONLY, message: '이미 방에 들어와 있습니다' });
+  const roomId = String(payload.roomId ?? ws.roomCode ?? '').trim().toUpperCase();
+  const room   = ROOM_CODE_RE.test(roomId) ? rooms.get(roomId) : null;
+  if (!room) {
+    ws._spectateFails = (ws._spectateFails ?? 0) + 1;
+    send(ws, EVENT.ERROR, { code: ERROR_CODE.ROOM_NOT_FOUND, message: '방을 찾을 수 없습니다' });
+    if (ws._spectateFails >= CONFIG.SPECTATE_FAIL_MAX) ws.close(4003, 'too many spectate attempts');
+    return;
+  }
+  if (spectatorCount(room, clients) >= CONFIG.MAX_SPECTATORS)
+    return send(ws, EVENT.ERROR, { code: ERROR_CODE.SPECTATORS_FULL, message: `관전자는 ${CONFIG.MAX_SPECTATORS}명까지입니다` });
+
+  clients.set(ws, { playerId: null, roomId: room.id, spectator: true });
+  send(ws, EVENT.SPECTATE_JOINED, {
+    roomId: room.id, status: room.status, maxPlayers: room.maxPlayers, ...roomInfo(room, clients),
+    state: room.game ? room.game.snapshot(null) : null,
+  });
+  broadcastRoom(ws, room, clients, EVENT.ROOM_UPDATED, roomInfo(room, clients));
+}
+
 export function handleClose(ws, rooms, clients) {
   const ctx = clients.get(ws);
+  if (ctx?.spectator) {
+    clients.delete(ws);
+    const room = rooms.get(ctx.roomId);
+    if (room) broadcastRoomAll(room, clients, EVENT.ROOM_UPDATED, roomInfo(room, clients));
+    return;
+  }
   if (ctx) {
     const room = rooms.get(ctx.roomId);
     if (room) {
@@ -237,7 +284,8 @@ function afterAction(room, clients, events = [], actorId) {
   }
   for (const [ws, ctx] of clients) {
     if (ctx.roomId !== room.id) continue;
-    send(ws, EVENT.STATE_SNAPSHOT, { state: room.game.snapshot(ctx.playerId), lastAction: { actorId, topCard: room.game.topCard, events } });
+    // 손패는 보는 사람별로 거른다 (관전자는 playerId 가 null)
+    send(ws, EVENT.STATE_SNAPSHOT, { state: room.game.snapshot(ctx.playerId), lastAction: { actorId, topCard: room.game.topCard, events: eventsFor(events, ctx.playerId, actorId) } });
   }
   if (isOver) {
     if (room._botTimer) { clearTimeout(room._botTimer); room._botTimer = null; }
@@ -345,4 +393,12 @@ function send(ws, event, data) {
 }
 
 function lobbyPlayer(p) { return { id: p.id, name: p.name }; }
+function spectatorCount(room, clients) {
+  let n = 0;
+  for (const c of clients.values()) if (c.spectator && c.roomId === room.id) n++;
+  return n;
+}
+function roomInfo(room, clients) {
+  return { players: room.players.map(lobbyPlayer), hostId: room.hostId, spectators: spectatorCount(room, clients) };
+}
 function genId() { return Math.random().toString(36).slice(2, 10); }

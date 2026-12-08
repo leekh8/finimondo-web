@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Room, genPlayerId } from '../../server/src/game/room.js';
 import { computeBotMove, chooseBotColor, chooseBotSwapTarget } from '../../server/src/game/bot.js';
+import { eventsFor } from '../../server/src/game/visibility.js';
 import {
   ACTION, EVENT, CONFIG, ERROR_CODE, GAME_STATUS, PING_FRAME, PONG_FRAME,
 } from '../../shared/protocol.js';
@@ -24,6 +25,9 @@ const botDelay = () => BOT_MIN_DELAY + Math.floor(Math.random() * (BOT_MAX_DELAY
 const MSG_PER_SEC        = 20;
 const MSG_BURST          = 40;
 const RECONNECT_FAIL_MAX = 5;
+
+// 관전자가 보낼 수 있는 액션. Node판(handler.js)과 같다
+const SPECTATOR_ACTIONS = new Set([ACTION.LEAVE_ROOM, ACTION.PING]);
 
 export class GameRoom extends DurableObject {
   constructor(ctx, env) {
@@ -76,7 +80,10 @@ export class GameRoom extends DurableObject {
     try { msg = JSON.parse(raw); }
     catch { return this.send(ws, EVENT.ERROR, { message: '잘못된 JSON' }); }
 
-    const { action, payload = {} } = msg;
+    const { action } = msg;
+    const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
+    if (this.isSpectator(ws) && !SPECTATOR_ACTIONS.has(action))
+      return this.send(ws, EVENT.ERROR, { code: ERROR_CODE.SPECTATOR_READ_ONLY, message: '관전 중에는 할 수 없습니다' });
     await this.load();
 
     switch (action) {
@@ -85,6 +92,7 @@ export class GameRoom extends DurableObject {
       case ACTION.START_GAME:   return this.onStart(ws);
       case ACTION.LEAVE_ROOM:   return this.onLeave(ws);
       case ACTION.RECONNECT:    return this.onReconnect(ws, payload);
+      case ACTION.SPECTATE:     return this.onSpectate(ws);
       case ACTION.CHAT:         return this.onChat(ws, payload);
       case ACTION.PLAY_CARD:    return this.onMove(ws, g => g.playCard(this.pid(ws), payload.cardId, payload.chosenColor));
       case ACTION.DRAW_CARD:    return this.onMove(ws, g => g.drawCard(this.pid(ws)));
@@ -97,6 +105,12 @@ export class GameRoom extends DurableObject {
 
   async webSocketClose(ws) {
     this.rl.delete(ws);
+    if (this.isSpectator(ws)) {
+      ws.serializeAttachment({ ...(ws.deserializeAttachment() ?? {}), spectator: false });
+      await this.load();
+      if (this.room) this.broadcast(EVENT.ROOM_UPDATED, this.info(), ws);
+      return;
+    }
     const playerId = this.pid(ws);
     if (!playerId) return;
     await this.load();
@@ -160,23 +174,33 @@ export class GameRoom extends DurableObject {
       roomId: this.room.id, playerId, token: result.token, isHost: false,
       players: this.lobby(), maxPlayers: this.room.maxPlayers,
     });
-    this.broadcast(EVENT.ROOM_UPDATED, { players: this.lobby() }, ws);
+    this.broadcast(EVENT.ROOM_UPDATED, this.info(), ws);
     this.system(`${playerName}님이 입장했습니다.`);
     await this.save();
   }
 
   async onLeave(ws) {
+    if (this.isSpectator(ws)) {
+      ws.serializeAttachment({ ...(ws.deserializeAttachment() ?? {}), spectator: false });
+      if (this.room) this.broadcast(EVENT.ROOM_UPDATED, this.info(), ws);
+      return;
+    }
     const playerId = this.pid(ws);
     const player   = this.room?.playerById(playerId);
     if (!player) return;
     this.bind(ws, null);
     if (!this.room.leave(playerId)) {
-      // 사람이 다 나갔다. 봇끼리 계속 두지 않게 멈춘다
+      // 사람이 다 나갔다. 봇끼리 계속 두지 않게 멈춘다. 남은 관전자에게는 방이 닫혔다고 알린다
       this.room.game = null;
+      for (const s of this.ctx.getWebSockets()) {
+        if (!this.isSpectator(s)) continue;
+        this.send(s, EVENT.ERROR, { code: ERROR_CODE.ROOM_CLOSED, message: '사람이 모두 나가 방이 닫혔습니다' });
+        s.serializeAttachment({ ...(s.deserializeAttachment() ?? {}), spectator: false });
+      }
       await this.reschedule();
       return;
     }
-    this.broadcast(EVENT.ROOM_UPDATED, { players: this.lobby(), hostId: this.room.hostId }, ws);
+    this.broadcast(EVENT.ROOM_UPDATED, this.info(), ws);
     this.system(`${player.name}님이 나갔습니다.`);
     if (this.room.game && pendingActorId(this.room.game) === playerId) await this.schedule();
     await this.save();
@@ -216,6 +240,33 @@ export class GameRoom extends DurableObject {
     await this.save();
   }
 
+  /**
+   * 관전. Node판(handler.js onSpectate)과 같은 의미.
+   * 이 DO 가 곧 방이라 방 코드는 연결 주소로 이미 정해져 있다. 손패는 아무 것도 보내지 않는다.
+   * 방이 없는 코드로 붙으면 실패를 세어 끊는다(방 코드 훑기 차단).
+   */
+  async onSpectate(ws) {
+    const att = ws.deserializeAttachment() ?? {};
+    if (att.playerId)
+      return this.send(ws, EVENT.ERROR, { code: ERROR_CODE.SPECTATOR_READ_ONLY, message: '이미 방에 들어와 있습니다' });
+    if (!this.room || (!this.room.game && !this.room.players.some(p => !p.isBot && !p.gone))) {
+      const fails = (att.fails ?? 0) + 1;
+      ws.serializeAttachment({ ...att, fails });
+      this.send(ws, EVENT.ERROR, { code: ERROR_CODE.ROOM_NOT_FOUND, message: '방을 찾을 수 없습니다' });
+      if (fails >= CONFIG.SPECTATE_FAIL_MAX) ws.close(4003, 'too many spectate attempts');
+      return;
+    }
+    if (this.spectatorCount() >= CONFIG.MAX_SPECTATORS)
+      return this.send(ws, EVENT.ERROR, { code: ERROR_CODE.SPECTATORS_FULL, message: `관전자는 ${CONFIG.MAX_SPECTATORS}명까지입니다` });
+
+    ws.serializeAttachment({ ...att, playerId: null, spectator: true });
+    this.send(ws, EVENT.SPECTATE_JOINED, {
+      roomId: this.room.id, status: this.room.status, maxPlayers: this.room.maxPlayers, ...this.info(),
+      state: this.room.game ? this.room.game.snapshot(null) : null,
+    });
+    this.broadcast(EVENT.ROOM_UPDATED, this.info(), ws);
+  }
+
   onChat(ws, payload) {
     if (!this.room) return;
     const text = String(payload.message ?? '').trim().slice(0, CONFIG.CHAT_MAX_LEN);
@@ -249,10 +300,11 @@ export class GameRoom extends DurableObject {
 
     for (const ws of this.ctx.getWebSockets()) {
       const pid = this.pid(ws);
-      if (!pid) continue;
+      if (!pid && !this.isSpectator(ws)) continue;
+      // 손패는 보는 사람별로 거른다 (관전자는 pid 가 null)
       this.send(ws, EVENT.STATE_SNAPSHOT, {
         state: game.snapshot(pid),
-        lastAction: { actorId, topCard: game.topCard, events },
+        lastAction: { actorId, topCard: game.topCard, events: eventsFor(events, pid, actorId) },
       });
     }
 
@@ -350,12 +402,18 @@ export class GameRoom extends DurableObject {
 
   pid(ws) { return ws.deserializeAttachment()?.playerId ?? null; }
 
+  isSpectator(ws) { return !!ws.deserializeAttachment()?.spectator; }
+
+  spectatorCount() { return this.ctx.getWebSockets().filter(ws => this.isSpectator(ws)).length; }
+
   lobby() { return this.room.players.map(p => ({ id: p.id, name: p.name })); }
+
+  info() { return { players: this.lobby(), hostId: this.room.hostId, spectators: this.spectatorCount() }; }
 
   broadcastStart() {
     for (const ws of this.ctx.getWebSockets()) {
       const pid = this.pid(ws);
-      if (pid) this.send(ws, EVENT.GAME_STARTED, { state: this.room.game.snapshot(pid) });
+      if (pid || this.isSpectator(ws)) this.send(ws, EVENT.GAME_STARTED, { state: this.room.game.snapshot(pid) });
     }
   }
 

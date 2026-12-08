@@ -12,6 +12,7 @@ export const ACTION = {
   CHOOSE_SWAP:  'CHOOSE_SWAP',  // { targetId }  숫자7 후
   LEAVE_ROOM:   'LEAVE_ROOM',   // {}  대기실이면 자리를 비우고, 게임 중이면 봇이 이어서 둔다
   RECONNECT:    'RECONNECT',    // { roomId, playerId, token }
+  SPECTATE:     'SPECTATE',     // { roomId, name? }  관전자로 붙는다. 손패는 받지 않고 수도 못 둔다
   CHAT:         'CHAT',         // { message }
   PING:         'PING',
 };
@@ -22,7 +23,8 @@ export const ACTION = {
 export const EVENT = {
   ROOM_CREATED:        'ROOM_CREATED',        // { roomId, playerId, token }
   ROOM_JOINED:         'ROOM_JOINED',         // { roomId, playerId, token, players[] }
-  ROOM_UPDATED:        'ROOM_UPDATED',        // { players[], hostId }
+  ROOM_UPDATED:        'ROOM_UPDATED',        // { players[], hostId, spectators }
+  SPECTATE_JOINED:     'SPECTATE_JOINED',     // { roomId, players[], maxPlayers, spectators, state: GameSnapshot | null }
   GAME_STARTED:        'GAME_STARTED',        // { state: GameSnapshot }
   STATE_SNAPSHOT:      'STATE_SNAPSHOT',      // { state: GameSnapshot }
   TURN_CHANGED:        'TURN_CHANGED',        // { currentPlayerId, timeLimit }
@@ -103,6 +105,9 @@ export const ERROR_CODE = {
   INVALID_NAME:         'INVALID_NAME',
   RECONNECT_FAILED:     'RECONNECT_FAILED',
   RATE_LIMITED:         'RATE_LIMITED',
+  SPECTATORS_FULL:      'SPECTATORS_FULL',
+  SPECTATOR_READ_ONLY:  'SPECTATOR_READ_ONLY',
+  ROOM_CLOSED:          'ROOM_CLOSED',
 };
 
 // ==============================
@@ -118,4 +123,6 @@ export const CONFIG = {
   INITIAL_HAND_SIZE: 7,
   CHAT_MAX_LEN:      80,   // 채팅 최대 글자
   NAME_MAX_LEN:      12,   // 플레이어 이름 최대 글자 (초과분은 잘라서 수용)
+  MAX_SPECTATORS:    10,   // 방 하나에 붙을 수 있는 관전자 수
+  SPECTATE_FAIL_MAX: 5,    // 없는 방 코드로 관전 시도 허용 횟수 → 초과 시 연결 종료 (방 코드 훑기 차단)
 };
