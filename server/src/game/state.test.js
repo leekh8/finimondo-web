@@ -24,7 +24,7 @@ function botStep(game, actorId) {
 }
 
 function newAutoGame() {
-  const room = new Room('p1', '규주', 4);
+  const room = new Room('p1', '호스트', 4);
   room.addBot('AI 1'); room.addBot('AI 2'); room.addBot('AI 3');
   room.startGame('p1');
   room.game.players.forEach(p => { p.isBot = true; });
@@ -72,7 +72,7 @@ describe('게임 전체 진행', () => {
 
 describe('직렬화 (Durable Object 최면 대비)', () => {
   it('JSON 왕복 후에도 게임이 그대로 이어진다', () => {
-    const room = new Room('p1', '규주', 4);
+    const room = new Room('p1', '호스트', 4);
     room.addBot('AI 1');
     room.startGame('p1');
     room.game.players.forEach(p => { p.isBot = true; });
@@ -86,5 +86,68 @@ describe('직렬화 (Durable Object 최면 대비)', () => {
     // 프로토타입이 복원돼 메서드가 살아 있어야 한다
     expect(typeof restored.game.playCard).toBe('function');
     expect(restored.game.snapshot('p1').players).toHaveLength(2);
+  });
+});
+
+// ── 통합 검사(fullgame.test.js)가 찾은 버그 3건의 회귀 방지 ─────────────
+describe('통합 검사가 찾은 버그', () => {
+  function fourPlayers() {
+    const room = new Room('a', '가', 4);
+    room.join('b', '나'); room.join('c', '다'); room.join('d', '라');
+    room.startGame('a');
+    const g = room.game;
+    g.direction = 1;
+    g.turnIndex = 0;
+    g.waitingFor = null;
+    g.pendingDraw = null;
+    return g;
+  }
+  const num = (id, color, value) => ({ id, type: 'number', color, value });
+
+  it('덱이 5~9장일 때 +10 을 받아도 10장을 다 받는다', () => {
+    const g = fourPlayers();
+    const base = totalCards(g);
+    // 덱 6장, 나머지는 버린 더미로
+    g.discardPile.push(...g.deck.splice(0, g.deck.length - 6));
+    g.pendingDraw = { count: 10, sourceType: 'wild_draw_ten' };
+    const me = g.currentPlayer;
+    const before = me.hand.length;
+    expect(g.drawCard(me.id).ok).toBe(true);
+    expect(me.hand.length).toBe(before + 10);
+    expect(totalCards(g)).toBe(base);
+  });
+
+  it.each([[1, 'c'], [-1, 'a']])('방향 %i: 뽑다가 탈락하면 그 자리 다음 사람(%s) 차례다', (dir, next) => {
+    const g = fourPlayers();
+    g.direction = dir;
+    g.turnIndex = 1;                       // 나(b) 차례
+    const b = g.playerById('b');
+    while (b.hand.length < 25) b.hand.push(g.deck.pop());
+    g.pendingDraw = { count: 2, sourceType: 'draw_two' };
+    const r = g.drawCard('b');
+    expect(r.events.map(e => e.type)).toContain('eliminated');
+    // 종전에는 순방향일 때 c 를 건너뛰고 d 로 갔다
+    expect(g.currentPlayer.id).toBe(next);
+  });
+
+  it.each([
+    ['전원 쉼', { type: 'skip_all', color: 'red', value: null }],
+    ['10(한 번 더)', num(9001, 'red', 10)],
+    ['0(돌리기)', num(9002, 'red', 0)],
+    ['7(교환)', num(9003, 'red', 7)],
+  ])('마지막 카드가 %s 이면 바로 이긴다', (_, card) => {
+    const g = fourPlayers();
+    const a = g.playerById('a');
+    const last = { id: card.id ?? 9000, ...card };
+    g.deck.push(...a.hand);                // 카드 총량은 유지
+    a.hand = [last];
+    g.discardPile.push({ id: 9100, type: 'number', color: 'red', value: 3 });
+    g.currentColor = 'red';
+    const r = g.playCard('a', last.id);
+    expect(r.ok).toBe(true);
+    expect(r.events.map(e => e.type)).toContain('gameOver');
+    expect(g.status).toBe('ended');
+    expect(g.winnerId).toBe('a');
+    expect(g.waitingFor).toBeNull();
   });
 });

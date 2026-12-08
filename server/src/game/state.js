@@ -76,6 +76,9 @@ export class GameState {
     this._replenishDeck();
     const drawn = [];
     for (let i = 0; i < count; i++) {
+      // 뽑는 도중에 덱이 마르면 다시 채운다. 종전에는 시작할 때 한 번(덱 5장 미만일 때)만 채워,
+      // 덱이 5~9장일 때 +10 을 받으면 덱에 있는 만큼만 받고 끝났다(통합 검사에서 10장 중 7장)
+      if (this.deck.length === 0) this._replenishDeck();
       if (this.deck.length === 0) break;
       drawn.push(this.deck.pop());
     }
@@ -165,6 +168,16 @@ export class GameState {
     // 손패에서 제거
     player.hand.splice(cardIdx, 1);
     this.discardPile.push(card);
+
+    // 마지막 카드를 냈으면 효과보다 승리가 먼저다. 종전에는 0(돌리기), 7(교환), 10, 전원 쉼을
+    // 마지막 카드로 내면 승리 판정 없이 넘어가, 손패 0장인 사람이 판에 남았다
+    if (player.hand.length === 0) {
+      if (card.color !== COLOR.WILD) this.currentColor = card.color;
+      this.pendingDraw = null;
+      this._log(`${player.name}: 마지막 카드 ${card.type}(${card.color})`);
+      this._checkWin();
+      return ok([{ type: 'gameOver' }]);
+    }
 
     const fx = computeEffects(card, this.direction, this.pendingDraw);
 
@@ -352,17 +365,23 @@ export class GameState {
       events.push({ type: 'drew', count: 1, cards: drawn });
     }
 
-    // 탈락 체크
+    // 탈락 체크. 뽑은 사람(지금 차례)이 빠지면 자리가 하나씩 당겨진다.
+    // 순방향은 같은 자리가 곧 다음 사람이고, 역방향은 한 칸 앞이 다음 사람이다.
+    // 종전에는 자리를 맞춘 뒤 다시 한 칸 넘겨, 순방향일 때 탈락자 다음 사람이 차례를 건너뛰었다
+    let moved = false;
     if (this._checkElimination(player)) {
       events.push({ type: 'eliminated', playerId: player.id });
-      if (this.activePlayers.length > 0) {
-        this.turnIndex = this.turnIndex % this.activePlayers.length;
+      const n = this.activePlayers.length;
+      if (n > 0) {
+        this.turnIndex = this.direction === 1 ? this.turnIndex % n : (this.turnIndex - 1 + n) % n;
+        this.turnStartedAt = Date.now();
+        moved = true;
       }
     }
 
     if (this._checkWin()) {
       events.push({ type: 'gameOver' });
-    } else {
+    } else if (!moved) {
       this._advanceTurn(1);
     }
 
@@ -441,8 +460,8 @@ export class GameState {
         eliminated: p.eliminated,
         connected:  p.connected,
         isBot:      p.isBot ?? false,
-        // 본인 손패만 전체 공개
-        hand:       p.id === forPlayerId ? p.hand : undefined,
+        // 본인 손패만 전체 공개. 관전자(forPlayerId 없음)는 누구 손패도 받지 않는다
+        hand:       forPlayerId && p.id === forPlayerId ? p.hand : undefined,
       })),
     };
   }

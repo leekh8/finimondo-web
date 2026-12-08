@@ -18,7 +18,7 @@ describe('토큰 / 방 코드 생성', () => {
   });
 
   it('호스트·참가자·봇 모두 강한 토큰을 받는다', () => {
-    const room = new Room('host1', '규주', 4);
+    const room = new Room('host1', '호스트', 4);
     const joined = room.join('p2', '손님');
     const bot = room.addBot('AI 1');
 
@@ -28,7 +28,7 @@ describe('토큰 / 방 코드 생성', () => {
   });
 
   it('verifyToken은 틀린 토큰을 거부한다', () => {
-    const room = new Room('host1', '규주', 4);
+    const room = new Room('host1', '호스트', 4);
     const real = room.playerById('host1').token;
     expect(room.verifyToken('host1', real)).toBe(true);
     expect(room.verifyToken('host1', genToken())).toBe(false);
