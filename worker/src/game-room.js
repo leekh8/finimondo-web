@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { Room, genPlayerId } from '../../server/src/game/room.js';
 import { computeBotMove, chooseBotColor, chooseBotSwapTarget } from '../../server/src/game/bot.js';
 import { eventsFor } from '../../server/src/game/visibility.js';
+import { turnDelayMs } from '../../server/src/game/state.js';
 import {
   ACTION, EVENT, CONFIG, ERROR_CODE, GAME_STATUS, PING_FRAME, PONG_FRAME,
 } from '../../shared/protocol.js';
@@ -189,6 +190,8 @@ export class GameRoom extends DurableObject {
     const player   = this.room?.playerById(playerId);
     if (!player) return;
     this.bind(ws, null);
+    // 같은 자리에 붙은 다른 연결도 함께 내보낸다. 남겨 두면 봇이 맡은 자리의 손패를 받고 수까지 둔다 (Node판과 같다)
+    this.revokeSeat(playerId, ws, '다른 연결에서 이 자리를 나갔습니다');
     if (!this.room.leave(playerId)) {
       // 사람이 다 나갔다. 봇끼리 계속 두지 않게 멈춘다. 남은 관전자에게는 방이 닫혔다고 알린다
       this.room.game = null;
@@ -227,6 +230,8 @@ export class GameRoom extends DurableObject {
       return;
     }
 
+    // 이전 연결은 자리 권한을 잃는다 (Node판 onReconnect 와 같다)
+    this.revokeSeat(playerId, ws, '다른 연결에서 이 자리로 들어왔습니다');
     this.bind(ws, playerId);
     this.room.setConnected(playerId, true);
     if (this.room.game) {
@@ -271,16 +276,21 @@ export class GameRoom extends DurableObject {
     if (!this.room) return;
     const text = String(payload.message ?? '').trim().slice(0, CONFIG.CHAT_MAX_LEN);
     if (!text) return;
+    // 자리가 있는 사람만 말한다. 관전을 그만둔 연결이나 나간 연결은 playerId 가 없다
     const playerId = this.pid(ws);
-    const player   = this.room.playerById(playerId);
+    const player   = playerId ? this.room.playerById(playerId) : null;
+    if (!player || player.gone) return;
     this.broadcast(EVENT.CHAT_MESSAGE, {
-      playerId, name: player?.name ?? '???', message: text, ts: Date.now(), system: false,
+      playerId, name: player.name, message: text, ts: Date.now(), system: false,
     });
   }
 
   /** 카드 내기/뽑기/색·교환 선택 — 규칙 판정은 전부 GameState가 한다 */
   async onMove(ws, apply) {
     if (!this.room?.game) return;
+    // 나간 자리(gone)는 봇이 맡는다. 그 자리의 옛 연결이 남아 있어도 수를 두지 못하게 한다
+    const seat = this.room.playerById(this.pid(ws));
+    if (!seat || seat.gone) return;
     const result = apply(this.room.game);
     if (!result?.ok) return this.send(ws, EVENT.ERROR, result?.error ?? { message: '처리 실패' });
     await this.after(result.events, this.pid(ws));
@@ -339,7 +349,8 @@ export class GameRoom extends DurableObject {
 
     const isBot = !!actor.isBot;
     this.alarmMeta = { kind: isBot ? 'bot' : 'turn', actorId };
-    await this.ctx.storage.setAlarm(Date.now() + (isBot ? botDelay() : CONFIG.TURN_TIME_LIMIT * 1000));
+    // 사람 차례의 마감은 game.turnStartedAt + 제한 시간이다. 화면도 같은 값으로 남은 시간을 그린다 (Node판 turnDelayMs)
+    await this.ctx.storage.setAlarm(Date.now() + (isBot ? botDelay() : turnDelayMs(game)));
   }
 
   async alarm() {
@@ -402,6 +413,18 @@ export class GameRoom extends DurableObject {
 
   pid(ws) { return ws.deserializeAttachment()?.playerId ?? null; }
 
+  /** 방 이벤트를 받는 연결인가 = 자리가 있거나 관전 중. 나간 연결, 관전을 그만둔 연결은 받지 않는다 */
+  isMember(ws) { return !!this.pid(ws) || this.isSpectator(ws); }
+
+  /** 같은 자리(playerId)에 붙은 다른 연결의 권한을 걷는다. 끊지는 않는다(화면이 재접속하며 서로 밀어낸다) */
+  revokeSeat(playerId, exceptWs, message) {
+    for (const s of this.ctx.getWebSockets()) {
+      if (s === exceptWs || this.isSpectator(s) || this.pid(s) !== playerId) continue;
+      this.bind(s, null);
+      this.send(s, EVENT.ERROR, { code: ERROR_CODE.SEAT_REVOKED, message });
+    }
+  }
+
   isSpectator(ws) { return !!ws.deserializeAttachment()?.spectator; }
 
   spectatorCount() { return this.ctx.getWebSockets().filter(ws => this.isSpectator(ws)).length; }
@@ -418,7 +441,7 @@ export class GameRoom extends DurableObject {
   }
 
   broadcast(event, data, except = null) {
-    for (const ws of this.ctx.getWebSockets()) if (ws !== except) this.send(ws, event, data);
+    for (const ws of this.ctx.getWebSockets()) if (ws !== except && this.isMember(ws)) this.send(ws, event, data);
   }
 
   system(message) {

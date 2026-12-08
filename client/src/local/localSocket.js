@@ -7,7 +7,8 @@ import { RoomManager } from '../../../server/src/game/room.js';
  * 네트워크를 안 쓰니 인터넷이 없거나 서버가 잠들어 있어도 바로 시작한다.
  */
 export function openLocalSocket(onMessage) {
-  const rooms   = new RoomManager();
+  // 화면이 이 소켓을 쥐고 있는 동안은 방이 오래돼도 지우지 않는다
+  const rooms   = new RoomManager({ inUse: () => socket.readyState === 1 });
   const clients = new Map();
   const socket = {
     readyState: 1,
@@ -18,6 +19,7 @@ export function openLocalSocket(onMessage) {
       for (const room of rooms.rooms.values()) {
         clearTimeout(room._turnTimer);
         clearTimeout(room._botTimer);
+        clearTimeout(room._expireTimer);
         room.game = null;
       }
       clients.clear();

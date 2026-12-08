@@ -108,6 +108,7 @@ export const ERROR_CODE = {
   SPECTATORS_FULL:      'SPECTATORS_FULL',
   SPECTATOR_READ_ONLY:  'SPECTATOR_READ_ONLY',
   ROOM_CLOSED:          'ROOM_CLOSED',
+  SEAT_REVOKED:         'SEAT_REVOKED',   // 같은 자리에 다른 연결이 들어왔거나, 다른 연결에서 그 자리를 나갔다
 };
 
 // ==============================

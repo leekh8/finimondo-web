@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Room } from './room.js';
+import { turnDelayMs } from './state.js';
+import { CONFIG } from '../../../shared/protocol.js';
 import { computeBotMove, chooseBotColor, chooseBotSwapTarget } from './bot.js';
 
 /** 판 위의 카드 총량 — 어떤 수를 두든 절대 변하지 않아야 한다 */
@@ -149,5 +151,56 @@ describe('통합 검사가 찾은 버그', () => {
     expect(g.status).toBe('ended');
     expect(g.winnerId).toBe('a');
     expect(g.waitingFor).toBeNull();
+  });
+});
+
+describe('7(교환)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function sevenPlayed() {
+    const room = new Room('a', '가', 3);
+    room.join('b', '나'); room.join('c', '다');
+    room.startGame('a');
+    const g = room.game;
+    g.direction = 1; g.turnIndex = 0; g.pendingDraw = null; g.waitingFor = null;
+    g.discardPile.push({ id: 99003, type: 'number', color: 'red', value: 3 });
+    g.currentColor = 'red';
+    g.playerById('a').hand.push({ id: 99007, type: 'number', color: 'red', value: 7 });
+    return g;
+  }
+
+  it('자기 자신을 교환 대상으로 고르면 거절하고 고르기 대기를 유지한다', () => {
+    const g = sevenPlayed();
+    expect(g.playCard('a', 99007).ok).toBe(true);
+    const hand = g.playerById('a').hand;
+    const r = g.chooseSwap('a', 'a');
+    expect(r.ok).toBe(false);
+    expect(g.waitingFor).toBe('swap');
+    expect(g.currentPlayer.id).toBe('a');
+    expect(g.playerById('a').hand).toBe(hand);
+    expect(g.chooseSwap('a', 'b').ok).toBe(true);
+  });
+
+  it('교환 대상을 고르는 단계에 들어가면 차례 시작 시각을 새로 잡는다', () => {
+    vi.useFakeTimers();
+    const g = sevenPlayed();
+    const started = g.turnStartedAt;
+    vi.advanceTimersByTime((CONFIG.TURN_TIME_LIMIT - 1) * 1000);
+    g.playCard('a', 99007);
+    expect(g.turnStartedAt).toBe(Date.now());
+    expect(g.turnStartedAt - started).toBe((CONFIG.TURN_TIME_LIMIT - 1) * 1000);
+  });
+});
+
+describe('차례 마감 (turnDelayMs)', () => {
+  const LIMIT = CONFIG.TURN_TIME_LIMIT * 1000;
+  it('시작 시각부터 제한 시간까지 남은 시간이다', () => {
+    expect(turnDelayMs({ turnStartedAt: 1000 }, 1000)).toBe(LIMIT);
+    expect(turnDelayMs({ turnStartedAt: 1000 }, 6000)).toBe(LIMIT - 5000);
+  });
+  it('시작 시각이 없거나 이미 지났으면 지금부터 제한 시간을 준다 (바로 시간 초과가 나지 않게)', () => {
+    expect(turnDelayMs({ turnStartedAt: null }, 5000)).toBe(LIMIT);
+    expect(turnDelayMs({ turnStartedAt: 0 }, LIMIT + 1)).toBe(LIMIT);
+    expect(turnDelayMs({ turnStartedAt: 10_000 }, 0)).toBe(LIMIT);   // 시계가 거꾸로 가도 제한을 넘지 않는다
   });
 });

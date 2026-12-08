@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { Room, RoomManager, genRoomCode, genToken } from './room.js';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { Room, RoomManager, ROOM_TTL_MS, genRoomCode, genToken } from './room.js';
 
 describe('토큰 / 방 코드 생성', () => {
   it('재접속 토큰은 128bit(hex 32자)다', () => {
@@ -43,5 +43,46 @@ describe('RoomManager', () => {
     expect(mgr.rooms.size).toBe(300);
     // 생성 직후 받은 방이 그대로 조회돼야 한다(덮어쓰기 = 남의 방 소멸)
     for (const r of rooms) expect(mgr.get(r.id)).toBe(r);
+  });
+});
+
+describe('방 만료', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('닫은 방의 만료 타이머가 같은 코드로 새로 만든 방을 지우지 않는다', () => {
+    vi.useFakeTimers();
+    const mgr = new RoomManager();
+    const old = mgr.create('a', '가', 4, 'ABC123');
+    vi.advanceTimersByTime(ROOM_TTL_MS / 2);
+    mgr.remove(old.id);
+    const fresh = mgr.create('b', '나', 4, 'ABC123');
+    expect(fresh.id).toBe('ABC123');
+    vi.advanceTimersByTime(ROOM_TTL_MS / 2 + 1000);   // 옛 방이 예약했던 시각을 지난다
+    expect(mgr.get('ABC123')).toBe(fresh);
+    vi.advanceTimersByTime(ROOM_TTL_MS / 2);           // 새 방 자신의 만료
+    expect(mgr.get('ABC123')).toBeUndefined();
+  });
+
+  it('만료 시각에 아직 쓰는 방은 지우지 않고, 다 떠난 뒤 다음 만료 때 지운다', () => {
+    vi.useFakeTimers();
+    let used = true;
+    const mgr = new RoomManager({ inUse: () => used });
+    const room = mgr.create('a', '가', 4);
+    vi.advanceTimersByTime(ROOM_TTL_MS * 3);
+    expect(mgr.get(room.id)).toBe(room);
+    used = false;
+    vi.advanceTimersByTime(ROOM_TTL_MS);
+    expect(mgr.get(room.id)).toBeUndefined();
+  });
+
+  it('remove 는 걸려 있던 타이머를 모두 끈다', () => {
+    vi.useFakeTimers();
+    const mgr = new RoomManager();
+    const room = mgr.create('a', '가', 4);
+    room._turnTimer = setTimeout(() => {}, 10_000);
+    room._botTimer  = setTimeout(() => {}, 10_000);
+    expect(vi.getTimerCount()).toBe(3);
+    mgr.remove(room.id);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

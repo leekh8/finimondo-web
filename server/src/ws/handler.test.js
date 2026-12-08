@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { handleMessage } from './handler.js';
 import { RoomManager } from '../game/room.js';
 import { ACTION, EVENT, ERROR_CODE, CONFIG } from '../../../shared/protocol.js';
@@ -221,5 +221,91 @@ describe('관전', () => {
     send(guest, rooms, clients, ACTION.LEAVE_ROOM);
     expect(spec.lastEvent().data.code).toBe(ERROR_CODE.ROOM_CLOSED);
     expect(clients.has(spec)).toBe(false);
+  });
+});
+
+describe('같은 자리에 붙은 연결 두 개', () => {
+  function startedGame() {
+    const rooms = new RoomManager(), clients = new Map(), host = mkWs(), guest = mkWs();
+    send(host, rooms, clients, ACTION.CREATE_ROOM, { playerName: '가', maxPlayers: 2 });
+    const created = host.eventsOf(EVENT.ROOM_CREATED)[0].data;
+    send(guest, rooms, clients, ACTION.JOIN_ROOM, { playerName: '나', roomId: created.roomId });
+    send(host, rooms, clients, ACTION.START_GAME);
+    return { rooms, clients, host, guest, created, room: rooms.get(created.roomId) };
+  }
+
+  it('재접속하면 이전 연결은 자리 권한을 잃고 손패도 더 받지 않는다', () => {
+    const { rooms, clients, host, guest, created, room } = startedGame();
+    const again = mkWs();
+    send(again, rooms, clients, ACTION.RECONNECT, { roomId: created.roomId, playerId: created.playerId, token: created.token });
+
+    expect(again.eventsOf(EVENT.RECONNECTED)).toHaveLength(1);
+    expect(host.lastEvent().data.code).toBe(ERROR_CODE.SEAT_REVOKED);
+    expect(clients.has(host)).toBe(false);
+
+    // 이전 연결로 둔 수는 무시되고, 이후 진행은 새 연결만 받는다
+    room.game.turnIndex = room.game.activePlayers.findIndex(p => p.id === created.playerId);
+    const before = JSON.stringify(room.game.snapshot(null));
+    const hostSent = host.sent.length;
+    send(host, rooms, clients, ACTION.DRAW_CARD);
+    expect(JSON.stringify(room.game.snapshot(null))).toBe(before);
+    send(again, rooms, clients, ACTION.DRAW_CARD);
+    expect(again.eventsOf(EVENT.STATE_SNAPSHOT)).toHaveLength(1);
+    expect(host.sent.length).toBe(hostSent);
+    expect(guest.eventsOf(EVENT.STATE_SNAPSHOT)).toHaveLength(1);
+  });
+
+  it('한쪽이 나가면 같은 자리의 다른 연결도 권한을 잃어, 봇이 맡은 자리의 손패를 받거나 수를 두지 못한다', () => {
+    const { rooms, clients, host, guest, created, room } = startedGame();
+    // 걷히지 않은 옛 연결이 남은 경우를 만든다
+    const dup = mkWs();
+    clients.set(dup, { ...clients.get(host) });
+    send(host, rooms, clients, ACTION.LEAVE_ROOM);
+
+    expect(room.game.playerById(created.playerId).isBot).toBe(true);
+    expect(dup.lastEvent().data.code).toBe(ERROR_CODE.SEAT_REVOKED);
+    expect(clients.has(dup)).toBe(false);
+
+    // 그래도 연결 목록에 다시 끼어든다면 나간 자리(gone)라서 수를 두지 못한다
+    clients.set(dup, { playerId: created.playerId, roomId: created.roomId });
+    clearTimeout(room._botTimer);
+    room.game.turnIndex = room.game.activePlayers.findIndex(p => p.id === created.playerId);
+    const before = JSON.stringify(room.game.snapshot(null));
+    send(dup, rooms, clients, ACTION.DRAW_CARD);
+    expect(JSON.stringify(room.game.snapshot(null))).toBe(before);
+    expect(guest.eventsOf(EVENT.STATE_SNAPSHOT)).toHaveLength(0);
+  });
+});
+
+describe('7 을 낸 뒤 교환 대상 고르기 시간', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('차례 끝 무렵에 7 을 내도 고르는 시간은 새로 25초이고, 화면이 받는 시작 시각과 서버 마감이 같다', () => {
+    vi.useFakeTimers();
+    const rooms = new RoomManager(), clients = new Map(), host = mkWs(), guest = mkWs();
+    send(host, rooms, clients, ACTION.CREATE_ROOM, { playerName: '가', maxPlayers: 2 });
+    const { roomId } = host.eventsOf(EVENT.ROOM_CREATED)[0].data;
+    send(guest, rooms, clients, ACTION.JOIN_ROOM, { playerName: '나', roomId });
+    send(host, rooms, clients, ACTION.START_GAME);
+    const g = rooms.get(roomId).game;
+    const cur = g.currentPlayer;
+    const curWs = clients.get(host).playerId === cur.id ? host : guest;
+    g.discardPile.push({ id: 99003, type: 'number', color: 'red', value: 3 });
+    g.currentColor = 'red';
+    g.pendingDraw = null;
+    cur.hand.push({ id: 99007, type: 'number', color: 'red', value: 7 });
+
+    vi.advanceTimersByTime((CONFIG.TURN_TIME_LIMIT - 1) * 1000);
+    send(curWs, rooms, clients, ACTION.PLAY_CARD, { cardId: 99007 });
+    const snap = curWs.eventsOf(EVENT.STATE_SNAPSHOT).at(-1).data.state;
+    expect(snap.waitingFor).toBe('swap');
+    expect(snap.turnStartedAt).toBe(Date.now());
+
+    // 화면이 0초를 그리는 시각(turnStartedAt + 제한)까지는 고를 수 있고, 그 시각에 서버가 대신 고른다
+    vi.advanceTimersByTime(CONFIG.TURN_TIME_LIMIT * 1000 - 100);
+    expect(g.waitingFor).toBe('swap');
+    vi.advanceTimersByTime(100);
+    expect(g.waitingFor).toBeNull();
+    expect(g.currentPlayer.id).not.toBe(cur.id);
   });
 });

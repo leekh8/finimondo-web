@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { ACTION, EVENT, ERROR_CODE, CONFIG } from '../../shared/protocol.js';
 
 /**
@@ -112,5 +112,88 @@ describe('worker 관전 (Node 판과 같은 의미)', () => {
     await say(room, host, ACTION.LEAVE_ROOM);
     await say(room, guest, ACTION.LEAVE_ROOM);
     expect(spec.last().data.code).toBe(ERROR_CODE.ROOM_CLOSED);
+  });
+});
+
+describe('worker 같은 자리 연결과 나간 연결 (Node 판과 같은 의미)', () => {
+  afterEach(() => vi.useRealTimers());
+  const pidOf = ws => ws.att.playerId;
+  const tokenOf = ws => ws.eventsOf(EVENT.ROOM_CREATED)[0]?.data.token ?? ws.eventsOf(EVENT.ROOM_JOINED)[0]?.data.token;
+
+  it('재접속하면 이전 연결은 자리 권한을 잃고 손패도 더 받지 않는다', async () => {
+    const { ctx, room, host, guest } = await started();
+    const again = fakeWs(ctx, 'ABC123');
+    await say(room, again, ACTION.RECONNECT, { playerId: pidOf(host), token: tokenOf(host) });
+    expect(again.eventsOf(EVENT.RECONNECTED)).toHaveLength(1);
+    expect(host.last().data.code).toBe(ERROR_CODE.SEAT_REVOKED);
+    expect(pidOf(host)).toBeNull();
+
+    const g = room.room.game;
+    g.turnIndex = g.activePlayers.findIndex(p => p.id === pidOf(again));
+    const before = JSON.stringify(g.snapshot(null));
+    const hostSent = host.sent.length;
+    await say(room, host, ACTION.DRAW_CARD);
+    expect(JSON.stringify(g.snapshot(null))).toBe(before);
+    await say(room, again, ACTION.DRAW_CARD);
+    expect(again.eventsOf(EVENT.STATE_SNAPSHOT)).toHaveLength(1);
+    expect(host.sent.length).toBe(hostSent);
+  });
+
+  it('한쪽이 나가면 같은 자리의 다른 연결도 권한을 잃어, 봇이 맡은 자리의 손패를 받거나 수를 두지 못한다', async () => {
+    const { ctx, room, host, guest } = await started();
+    const dup = fakeWs(ctx, 'ABC123');
+    dup.att = { ...host.att };   // 걷히지 않은 옛 연결
+    const id = pidOf(host);
+    await say(room, host, ACTION.LEAVE_ROOM);
+    expect(room.room.game.playerById(id).isBot).toBe(true);
+    expect(dup.last().data.code).toBe(ERROR_CODE.SEAT_REVOKED);
+    expect(pidOf(dup)).toBeNull();
+
+    // 그래도 그 자리 id 를 쥔 연결이 있다면 나간 자리(gone)라서 수를 두지 못한다
+    dup.att = { ...dup.att, playerId: id };
+    const g = room.room.game;
+    g.turnIndex = g.activePlayers.findIndex(p => p.id === id);
+    const before = JSON.stringify(g.snapshot(null));
+    const guestSnaps = guest.eventsOf(EVENT.STATE_SNAPSHOT).length;
+    await say(room, dup, ACTION.DRAW_CARD);
+    expect(JSON.stringify(g.snapshot(null))).toBe(before);
+    expect(guest.eventsOf(EVENT.STATE_SNAPSHOT)).toHaveLength(guestSnaps);
+  });
+
+  it('관전을 그만둔 연결은 채팅을 보내지 못하고 방 이벤트도 더 받지 않는다', async () => {
+    const { ctx, room, host, guest } = await started();
+    const spec = fakeWs(ctx, 'ABC123');
+    await say(room, spec, ACTION.SPECTATE);
+    await say(room, spec, ACTION.LEAVE_ROOM);
+    const specSent = spec.sent.length;
+    await say(room, spec, ACTION.CHAT, { message: '안녕' });
+    expect([host, guest].flatMap(w => w.eventsOf(EVENT.CHAT_MESSAGE)).filter(m => m.data.message === '안녕')).toEqual([]);
+
+    const cur = room.room.game.currentPlayer.id;
+    await say(room, pidOf(host) === cur ? host : guest, ACTION.DRAW_CARD);
+    await say(room, host, ACTION.CHAT, { message: '진행' });
+    expect(host.eventsOf(EVENT.CHAT_MESSAGE).at(-1).data.message).toBe('진행');
+    expect(spec.sent.length).toBe(specSent);
+  });
+
+  it('7 을 낸 뒤 교환 마감 알람은 화면이 받는 시작 시각 + 제한 시간이다', async () => {
+    vi.useFakeTimers();
+    const { ctx, room, host, guest } = await started();
+    let alarmAt = null;
+    ctx.storage.setAlarm = async t => { alarmAt = t; };
+    const g = room.room.game;
+    const cur = g.currentPlayer;
+    g.discardPile.push({ id: 99003, type: 'number', color: 'red', value: 3 });
+    g.currentColor = 'red';
+    g.pendingDraw = null;
+    cur.hand.push({ id: 99007, type: 'number', color: 'red', value: 7 });
+
+    vi.advanceTimersByTime((CONFIG.TURN_TIME_LIMIT - 1) * 1000);
+    const curWs = pidOf(host) === cur.id ? host : guest;
+    await say(room, curWs, ACTION.PLAY_CARD, { cardId: 99007 });
+    const snap = curWs.eventsOf(EVENT.STATE_SNAPSHOT).at(-1).data.state;
+    expect(snap.waitingFor).toBe('swap');
+    expect(snap.turnStartedAt).toBe(Date.now());
+    expect(alarmAt).toBe(snap.turnStartedAt + CONFIG.TURN_TIME_LIMIT * 1000);
   });
 });

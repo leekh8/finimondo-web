@@ -1,6 +1,7 @@
 import { ACTION, EVENT, CONFIG, ERROR_CODE } from '../../../shared/protocol.js';
 import { computeBotMove, chooseBotColor, chooseBotSwapTarget } from '../game/bot.js';
 import { eventsFor } from '../game/visibility.js';
+import { turnDelayMs } from '../game/state.js';
 
 // 봇이 수를 두기 전 딜레이(ms) — "AI가 두는 게 보이게" + 봇 연쇄 턴 텀
 const BOT_MIN_DELAY = 800;
@@ -126,12 +127,12 @@ function onLeave(ws, rooms, clients) {
   if (room && ctx.spectator) return broadcastRoomAll(room, clients, EVENT.ROOM_UPDATED, roomInfo(room, clients));
   const player = room?.playerById(ctx.playerId);
   if (!player) return;
+  // 같은 자리에 붙은 다른 연결(다른 탭 등)도 함께 내보낸다. 남겨 두면 봇이 맡은 자리의 손패를 받고 수까지 둔다
+  revokeSeat(room, ctx.playerId, clients, ws, '다른 연결에서 이 자리를 나갔습니다');
   if (!room.leave(ctx.playerId)) {
     // 사람이 다 나갔다. 봇끼리 계속 두지 않게 방을 치운다. 남은 관전자에게는 방이 닫혔다고 알린다
-    clearTimeout(room._turnTimer);
-    clearTimeout(room._botTimer);
     room.game = null;
-    rooms.rooms.delete(room.id);
+    rooms.remove(room.id);   // 턴, 봇, 만료 타이머를 함께 치운다
     for (const [cws, c] of clients) {
       if (c.roomId !== room.id) continue;
       send(cws, EVENT.ERROR, { code: ERROR_CODE.ROOM_CLOSED, message: '사람이 모두 나가 방이 닫혔습니다' });
@@ -155,41 +156,56 @@ function onStartGame(ws, payload, rooms, clients) {
   startTurnTimer(room, clients);
 }
 
+/**
+ * 수를 둘 수 있는 연결인지. 자리를 나간 사람(gone)은 그 자리가 봇에게 넘어갔으므로 둘 수 없다.
+ * 나갈 때와 재접속할 때 같은 자리의 다른 연결을 걷어내지만, 그것이 빠져도 여기서 한 번 더 막는다.
+ */
+function seatRoom(ws, rooms, clients) {
+  const ctx  = clients.get(ws);
+  const room = ctx && !ctx.spectator ? rooms.get(ctx.roomId) : null;
+  const seat = room?.playerById(ctx.playerId);
+  return seat && !seat.gone ? { ctx, room } : {};
+}
+
+/**
+ * 같은 자리(playerId)에 붙어 있는 다른 연결을 걷어낸다. 걷힌 연결은 더 이상 손패도 받지 않고 수도 못 둔다.
+ * 연결을 끊지는 않는다. 끊으면 화면이 재접속을 시도해 두 연결이 서로를 계속 밀어낸다.
+ */
+function revokeSeat(room, playerId, clients, exceptWs, message) {
+  for (const [cws, c] of clients) {
+    if (cws === exceptWs || c.spectator || c.roomId !== room.id || c.playerId !== playerId) continue;
+    clients.delete(cws);
+    send(cws, EVENT.ERROR, { code: ERROR_CODE.SEAT_REVOKED, message });
+  }
+}
+
 function onPlayCard(ws, payload, rooms, clients) {
-  const ctx = clients.get(ws);
-  if (!ctx) return;
-  const room = rooms.get(ctx.roomId);
-  if (!room || !room.game) return;
+  const { ctx, room } = seatRoom(ws, rooms, clients);
+  if (!room?.game) return;
   const result = room.game.playCard(ctx.playerId, payload.cardId, payload.chosenColor);
   if (!result.ok) return send(ws, EVENT.ERROR, result.error);
   afterAction(room, clients, result.events, ctx.playerId);
 }
 
 function onDrawCard(ws, payload, rooms, clients) {
-  const ctx = clients.get(ws);
-  if (!ctx) return;
-  const room = rooms.get(ctx.roomId);
-  if (!room || !room.game) return;
+  const { ctx, room } = seatRoom(ws, rooms, clients);
+  if (!room?.game) return;
   const result = room.game.drawCard(ctx.playerId);
   if (!result.ok) return send(ws, EVENT.ERROR, result.error);
   afterAction(room, clients, result.events, ctx.playerId);
 }
 
 function onChooseColor(ws, payload, rooms, clients) {
-  const ctx = clients.get(ws);
-  if (!ctx) return;
-  const room = rooms.get(ctx.roomId);
-  if (!room || !room.game) return;
+  const { ctx, room } = seatRoom(ws, rooms, clients);
+  if (!room?.game) return;
   const result = room.game.chooseColor(ctx.playerId, payload.color);
   if (!result.ok) return send(ws, EVENT.ERROR, result.error);
   afterAction(room, clients, result.events, ctx.playerId);
 }
 
 function onChooseSwap(ws, payload, rooms, clients) {
-  const ctx = clients.get(ws);
-  if (!ctx) return;
-  const room = rooms.get(ctx.roomId);
-  if (!room || !room.game) return;
+  const { ctx, room } = seatRoom(ws, rooms, clients);
+  if (!room?.game) return;
   const result = room.game.chooseSwap(ctx.playerId, payload.targetId);
   if (!result.ok) return send(ws, EVENT.ERROR, result.error);
   afterAction(room, clients, result.events, ctx.playerId);
@@ -219,6 +235,8 @@ function onReconnect(ws, payload, rooms, clients) {
     return;
   }
   ws._reconnectFails = 0;
+  // 이전 연결은 자리 권한을 잃는다. 한 자리에 연결 두 개가 남으면 한쪽이 나가도 다른 쪽이 계속 둔다
+  revokeSeat(room, playerId, clients, ws, '다른 연결에서 이 자리로 들어왔습니다');
   clients.set(ws, { playerId, roomId: room.id });
   room.setConnected(playerId, true);
   if (room.game) {
@@ -385,7 +403,7 @@ function startTurnTimer(room, clients) {
     const result = room.game.autoPass(currentId);
     if (result) afterAction(room, clients, result.events ?? [], currentId);
     if (room.game?.status === 'playing') startTurnTimer(room, clients);
-  }, CONFIG.TURN_TIME_LIMIT * 1000);
+  }, turnDelayMs(room.game));
 }
 
 function send(ws, event, data) {

@@ -17,8 +17,9 @@ export function createGameServer() {
   const app     = express();
   const server  = createServer(app);
   const wss     = new WebSocketServer({ server });
-  const rooms   = new RoomManager();
   const clients = new Map(); // ws → { playerId, roomId, spectator? }
+  // 만료 시각에 붙어 있는 연결(참가자, 관전자)이 있으면 지우지 않는다
+  const rooms   = new RoomManager({ inUse: room => [...clients.values()].some(c => c.roomId === room.id) });
 
   // ── 방 코드 발급 (worker/src/index.js 와 같은 약속) ─────
   // 화면은 코드를 먼저 받고 /ws?room=코드 로 붙은 뒤 CREATE_ROOM 을 보낸다
@@ -66,6 +67,7 @@ export function createGameServer() {
     for (const room of rooms.rooms.values()) {
       clearTimeout(room._turnTimer);
       clearTimeout(room._botTimer);
+      clearTimeout(room._expireTimer);
     }
     for (const ws of wss.clients) ws.terminate();
     return new Promise(ok => wss.close(() => server.close(() => ok())));

@@ -117,7 +117,7 @@ export class Room {
 
   /**
    * 영속화 대상 화이트리스트.
-   * Node 서버 쪽 handler가 room에 붙이는 _turnTimer/_botTimer(Timeout 객체)가
+   * Node 서버 쪽 handler가 room에 붙이는 _turnTimer/_botTimer/_expireTimer(Timeout 객체)가
    * 실려 들어가지 않도록 명시적으로 골라 담는다.
    */
   toJSON() {
@@ -146,12 +146,18 @@ export class Room {
   }
 }
 
+/** 방을 만든 뒤 이만큼 지나면 정리 여부를 본다. 아직 쓰는 방이면 다시 이만큼 기다린다 */
+export const ROOM_TTL_MS = 60 * 60 * 1000;
+
 /**
- * RoomManager — 전체 방 목록 관리
+ * RoomManager: 전체 방 목록 관리
+ * inUse(room): 방에 붙은 연결이 있는지. Node 판은 app.js 가 clients 를 보고 알려준다.
+ * 주지 않으면 만료 시각에 바로 지운다.
  */
 export class RoomManager {
-  constructor() {
+  constructor({ inUse } = {}) {
     this.rooms = new Map(); // roomId → Room
+    this.inUse = inUse ?? (() => false);
   }
 
   /** 안 쓰는 방 코드. 24bit라 방이 쌓이면 충돌하고, 충돌하면 남의 방을 덮어쓴다 */
@@ -166,10 +172,35 @@ export class RoomManager {
     const room = new Room(hostId, hostName, maxPlayers);
     room.id = code && !this.rooms.has(code) ? code : this.freeCode();
     this.rooms.set(room.id, room);
-    // 빈 방 자동 정리 (1시간 후) — unref: 이 타이머 하나 때문에 프로세스가
-    // 살아있을 이유는 없다(서버는 소켓이 잡고 있고, 테스트는 그대로 종료돼야 함)
-    setTimeout(() => this.rooms.delete(room.id), 60 * 60 * 1000).unref?.();
+    this._armExpiry(room);
     return room;
+  }
+
+  /**
+   * 만료 예약. 종전에는 방 코드만 보고 지워, 같은 코드로 새로 만든 방을 이전 방의 타이머가 지웠고
+   * 진행 중인 방도 1시간이 되면 지웠다. 지금은 예약한 방 객체가 아직 그 자리에 있고 아무도 안 쓸 때만 지운다.
+   * unref: 이 타이머 하나 때문에 프로세스가 살아있을 이유는 없다(서버는 소켓이 잡고 있고, 테스트는 그대로 종료돼야 함)
+   */
+  _armExpiry(room) {
+    clearTimeout(room._expireTimer);
+    room._expireTimer = setTimeout(() => {
+      room._expireTimer = null;
+      if (this.rooms.get(room.id) !== room) return;
+      if (this.inUse(room)) return this._armExpiry(room);
+      this.remove(room.id);
+    }, ROOM_TTL_MS);
+    room._expireTimer.unref?.();
+  }
+
+  /** 방을 치운다. 걸려 있던 타이머(턴, 봇, 만료)도 함께 끈다 */
+  remove(roomId) {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+    clearTimeout(room._turnTimer);
+    clearTimeout(room._botTimer);
+    clearTimeout(room._expireTimer);
+    room._turnTimer = room._botTimer = room._expireTimer = null;
+    this.rooms.delete(roomId);
   }
 
   get(roomId) { return this.rooms.get(roomId); }
@@ -178,7 +209,7 @@ export class RoomManager {
     const now = Date.now();
     for (const [id, room] of this.rooms) {
       if (now - room.createdAt > 2 * 60 * 60 * 1000) {
-        this.rooms.delete(id);
+        this.remove(id);
       }
     }
   }

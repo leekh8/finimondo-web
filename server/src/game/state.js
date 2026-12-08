@@ -212,9 +212,10 @@ export class GameState {
       return ok(events);
     }
 
-    // 7: 손패 교환 선택
+    // 7: 손패 교환 선택. 고르는 시간은 새로 센다(서버 타이머와 화면이 같은 시작 시각을 본다)
     if (fx.swapNeeded) {
       this.waitingFor = 'swap';
+      this.turnStartedAt = Date.now();
       events.push({ type: 'swapChoiceNeeded' });
       return ok(events);
     }
@@ -253,6 +254,7 @@ export class GameState {
         this.currentColor = chosenColor;
       } else {
         this.waitingFor = 'color';
+        this.turnStartedAt = Date.now();
         events.push({ type: 'colorChoiceNeeded' });
         return ok(events);
       }
@@ -264,6 +266,7 @@ export class GameState {
       const target = this.activePlayers[targetIdx];
       this.rouletteTargetId = target.id;
       this.waitingFor = 'roulette_color';
+      this.turnStartedAt = Date.now();
       events.push({ type: 'colorRoulette', targetId: target.id, hand: target.hand });
       return ok(events);
     }
@@ -333,6 +336,8 @@ export class GameState {
     const player = this.playerById(playerId);
     const target = this.playerById(targetId);
     if (!target || target.eliminated)        return err('대상 플레이어가 없습니다');
+    // 자기 자신을 고르면 교환 없이 차례만 넘어간다
+    if (target.id === playerId)              return err('자기 자신과는 바꿀 수 없습니다');
 
     [player.hand, target.hand] = [target.hand, player.hand];
     this.waitingFor = null;
@@ -465,6 +470,16 @@ export class GameState {
       })),
     };
   }
+}
+
+/**
+ * 마감은 game.turnStartedAt + 제한 시간이다. Node 판 타이머(ws/handler.js), worker 알람, 화면(TurnTimer)이 모두 이 시각을 기준으로 삼는다.
+ * 시작 시각이 없거나 이미 지난 값이면(차례가 안 바뀐 채 다시 거는 경우) 지금부터 제한 시간을 준다.
+ */
+export function turnDelayMs(game, now = Date.now()) {
+  const limit = CONFIG.TURN_TIME_LIMIT * 1000;
+  const left  = Number.isFinite(game?.turnStartedAt) ? game.turnStartedAt + limit - now : 0;
+  return left > 0 ? Math.min(left, limit) : limit;
 }
 
 // ─── helpers ───
