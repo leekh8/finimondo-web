@@ -17,9 +17,13 @@ export const MAX_GAMES     = 200;   // 이보다 오래된 판은 버린다 (저
 
 const ID_MAX = 40;
 
-/** 서버와 같은 정규화(공백 축약, 길이 제한)에 제어 문자 제거를 더한다 */
+/**
+ * 서버와 같은 정규화(공백 축약, 길이 제한)에 제어 문자 제거를 더한다.
+ * 문자열이 아니면 빈 이름으로 본다. 저장소에서 읽은 {"toString":null} 같은 값은 String() 에서 던진다
+ */
 export function cleanName(raw) {
-  return String(raw ?? '')
+  if (typeof raw !== 'string') return '';
+  return raw
     .replace(/[\u0000-\u001F\u007F]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -105,7 +109,8 @@ export function loadStats(storage = defaultStorage()) {
   // 다른 판 형식은 읽지 않는다. 판을 올리면 여기서 옮겨 담는다
   if (!data || data.v !== STATS_VERSION || !Array.isArray(data.games)) return empty;
   const now = Date.now();
-  const games = data.games.map(g => validRecord(g, now)).filter(Boolean).slice(-MAX_GAMES);
+  // 손상된 기록 한 건 때문에 전적 전체를 못 여는 일이 없게 한 건씩 버린다
+  const games = data.games.map(g => { try { return validRecord(g, now); } catch { return null; } }).filter(Boolean).slice(-MAX_GAMES);
   return { v: STATS_VERSION, games };
 }
 
@@ -122,6 +127,21 @@ export function recordGame(record, storage = defaultStorage()) {
   stats.games = [...stats.games, clean].slice(-MAX_GAMES);
   save(storage, stats);
   return stats;
+}
+
+/**
+ * 끝난 판을 기록한다. 결과 화면 전환 바로 앞에서 부르므로 어떤 경우에도 던지지 않는다.
+ * 기록했으면 true. 관전, 내가 없는 판, 저장 실패는 false
+ */
+export function saveResult({ game, myId, roomId, solo = false, eliminatedOrder = [], spectator = false }, storage = defaultStorage()) {
+  if (spectator) return false;
+  try {
+    const record = makeRecord({ game, myId, roomId, solo, eliminatedOrder });
+    if (!record) return false;
+    return recordGame(record, storage).games.some(g => g.id === record.id);
+  } catch {
+    return false;
+  }
 }
 
 export function clearStats(storage = defaultStorage()) {

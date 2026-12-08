@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   STATS_KEY, STATS_VERSION, MAX_GAMES,
-  rankPlayers, makeRecord, validRecord, loadStats, recordGame, clearStats, summarize,
+  rankPlayers, makeRecord, validRecord, loadStats, recordGame, clearStats, summarize, saveResult,
 } from '../../client/src/lib/stats.js';
+import { sceneForSnapshot } from '../../client/src/lib/scene.js';
 import { CONFIG } from '../../shared/protocol.js';
 
 // 화면 전적(client/src/lib/stats.js). localStorage 대신 같은 모양의 메모리 저장소로 본다
@@ -121,5 +122,40 @@ describe('깨진 값 방어', () => {
     expect(loadStats(throwing).games).toEqual([]);
     expect(() => recordGame(makeRecord({ game, myId: 'me', roomId: 'A' }), throwing)).not.toThrow();
     expect(() => clearStats(throwing)).not.toThrow();
+  });
+});
+
+describe('손상된 이름과 판 종료 처리', () => {
+  it('이름이 문자열이 아닌 기록({"toString":null} 등)은 그 건만 버리고 전적을 연다', () => {
+    const good = makeRecord({ game, myId: 'me', roomId: 'A', now: 1000 });
+    const raw = JSON.stringify({ v: 1, games: [good] }).replace('"games":[', `"games":[${JSON.stringify({ ...good, id: 'bad' }).replace('"name":"가"', '"name":{"toString":null}')},`);
+    expect(raw).toContain('{"toString":null}');
+    const st = loadStats(mem({ [STATS_KEY]: raw }));
+    expect(st.games).toEqual([good]);
+    expect(() => summarize(st.games)).not.toThrow();
+    for (const name of [{ toString: null }, 42, ['가'], null]) {
+      expect(validRecord({ ...good, opponents: good.opponents.map((o, i) => (i ? o : { ...o, name })) })).toBeNull();
+    }
+  });
+
+  it('saveResult 는 저장소가 손상돼 있어도 던지지 않고, 성한 기록은 저장한다', () => {
+    const good = makeRecord({ game, myId: 'me', roomId: 'A', now: 1000 });
+    const raw = JSON.stringify({ v: 1, games: [{ ...good, id: 'bad', opponents: [{ name: { toString: null }, rank: 1 }] }] });
+    const s = mem({ [STATS_KEY]: raw });
+    expect(saveResult({ game, myId: 'me', roomId: 'B' }, s)).toBe(true);
+    expect(loadStats(s).games.map(g => g.id)).toEqual(['B:w']);
+    // 관전, 내가 없는 판, 던지는 저장소는 false 로 끝난다
+    expect(saveResult({ game, myId: 'me', roomId: 'C', spectator: true }, s)).toBe(false);
+    expect(saveResult({ game, myId: 'nobody', roomId: 'C' }, s)).toBe(false);
+    const throwing = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('quota'); } };
+    expect(() => saveResult({ game, myId: 'me', roomId: 'D' }, throwing)).not.toThrow();
+  });
+
+  it('재접속 스냅숏이 끝난 판(승자 있음)이면 결과 화면으로 간다', () => {
+    expect(sceneForSnapshot({ status: 'playing' })).toBe('game');
+    expect(sceneForSnapshot({ status: 'ended', winnerId: 'w' })).toBe('result');
+    expect(sceneForSnapshot({ status: 'ended', winnerId: null })).toBe('lobby');
+    expect(sceneForSnapshot({ status: 'lobby' })).toBe('lobby');
+    expect(sceneForSnapshot(null)).toBe('lobby');
   });
 });

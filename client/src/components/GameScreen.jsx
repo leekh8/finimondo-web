@@ -101,12 +101,16 @@ function Board({ game }) {
     prevTurnId.current = game.currentPlayerId;
   }, [game.currentPlayerId]);
 
-  // 카드 뽑기 사운드 + 애니, 손패 1장 알림
+  // 카드 뽑기 사운드 + 애니, 손패 1장 알림.
+  // 끄는 타이머는 하나만 둔다. 400ms 안에 또 뽑으면 앞 타이머가 뒤 연출을 일찍 끄고, 화면을 떠난 뒤에도 남았다
+  const drawAnimTimer = useRef(null);
+  useEffect(() => () => clearTimeout(drawAnimTimer.current), []);
   useEffect(() => {
     if (prevHandLen.current !== null && myHand.length > prevHandLen.current) {
       play('drawCard');
       setDrawAnim(true);
-      setTimeout(() => setDrawAnim(false), 400);
+      clearTimeout(drawAnimTimer.current);
+      drawAnimTimer.current = setTimeout(() => { drawAnimTimer.current = null; setDrawAnim(false); }, 400);
     }
     if (myHand.length === 1) play('uno');
     prevHandLen.current = myHand.length;

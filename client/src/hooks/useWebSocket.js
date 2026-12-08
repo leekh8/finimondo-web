@@ -2,7 +2,8 @@ import { useEffect, useCallback, useRef } from 'react';
 import { ACTION, EVENT, ERROR_CODE, PING_FRAME } from '../../../shared/protocol.js';
 import { useGameStore } from '../store/gameStore.js';
 import { openLocalSocket } from '../local/localSocket.js';
-import { makeRecord, recordGame } from '../lib/stats.js';
+import { saveResult } from '../lib/stats.js';
+import { sceneForSnapshot } from '../lib/scene.js';
 
 /**
  * 연결 모델
@@ -167,6 +168,16 @@ export function useWebSocket() {
   return { emit, on, connectAndEmit, startLocal };
 }
 
+/** 판이 끝났다. 전적은 이 기기에만 남기고(관전은 기록하지 않는다), 기록이 실패해도 결과 화면은 띄운다 */
+function finishGame(game, store) {
+  store.applySnapshot(game, null);
+  saveResult({
+    game, myId: store.myId, roomId: store.roomId, solo: store.solo,
+    eliminatedOrder: useGameStore.getState().eliminatedOrder, spectator: store.spectator,
+  });
+  store.setScene('result');
+}
+
 // ── 서버 이벤트 → 스토어 업데이트 ──────────────────────
 function dispatch(event, data, store) {
   if (!store) return;
@@ -214,21 +225,18 @@ function dispatch(event, data, store) {
       if (store.scene !== 'game') store.setScene('game');
       break;
 
-    case EVENT.RECONNECTED:
+    case EVENT.RECONNECTED: {
+      // 끊긴 사이 판이 끝났으면 GAME_OVER 는 다시 오지 않는다. 스냅숏의 승자로 결과 화면과 전적을 맞춘다
+      const scene = sceneForSnapshot(data.state);
+      if (scene === 'result') { finishGame(data.state, store); break; }
       store.applySnapshot(data.state, null);
-      store.setScene(data.state.status === 'playing' ? 'game' : 'lobby');
-      break;
-
-    case EVENT.GAME_OVER: {
-      const game = { ...store.game, winnerId: data.winnerId };
-      store.applySnapshot(game, null);
-      // 전적은 이 기기에만 남긴다. 관전은 기록하지 않는다
-      if (!store.spectator) {
-        recordGame(makeRecord({ game, myId: store.myId, roomId: store.roomId, solo: store.solo, eliminatedOrder: useGameStore.getState().eliminatedOrder }));
-      }
-      store.setScene('result');
+      store.setScene(scene);
       break;
     }
+
+    case EVENT.GAME_OVER:
+      finishGame({ ...store.game, winnerId: data.winnerId }, store);
+      break;
 
     case EVENT.CHAT_MESSAGE:
       store.addChatMessage(data);
@@ -240,8 +248,9 @@ function dispatch(event, data, store) {
       break;
 
     case EVENT.ERROR:
-      // 관전하던 방이 닫혔거나 없어졌으면 처음 화면으로
-      if (data.code === ERROR_CODE.ROOM_CLOSED || (store.spectator && data.code === ERROR_CODE.ROOM_NOT_FOUND)) {
+      // 관전하던 방이 닫혔거나 없어졌으면, 또는 이 자리를 다른 연결이 가져갔으면 처음 화면으로
+      if (data.code === ERROR_CODE.ROOM_CLOSED || data.code === ERROR_CODE.SEAT_REVOKED
+          || (store.spectator && data.code === ERROR_CODE.ROOM_NOT_FOUND)) {
         dropSocket();
         store.reset();
       }
